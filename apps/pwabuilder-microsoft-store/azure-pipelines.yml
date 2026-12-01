@@ -1,0 +1,447 @@
+# Pools match SFC.Client.Web/pipelines/localization.yml.
+# Keep StartRight-required SDL, TSA, image-scanning, and release checks enabled.
+name: pwabuilder-microsoft-store-$(Date:yyyyMMdd).$(Rev:r)
+
+trigger:
+  batch: true
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - apps/pwabuilder-microsoft-store/*
+pr: none
+
+parameters:
+  - name: deployStaging
+    displayName: Push the image and deploy it to the Microsoft Store packager staging slot (off = build only, no Azure access). Runs triggered by main always use the default.
+    type: boolean
+    default: false
+  - name: imageTag
+    displayName: Redeploy an existing locked image tag instead of building (staging-<commit>-<build>-<attempt>; leave as "none" to build). Implies deploy; use to roll back.
+    type: string
+    default: none
+
+variables:
+  - name: armServiceConnection
+    value: Arm-PWA-Builder-Deploy
+  - name: expectedSubscriptionId
+    value: fd642677-2fa9-4d8a-8b25-788656871b24
+
+resources:
+  repositories:
+    - repository: 1esPipelines
+      type: git
+      name: 1ESPipelineTemplates/1ESPipelineTemplates
+      ref: refs/tags/release
+
+extends:
+  template: v1/1ES.Official.PipelineTemplate.yml@1esPipelines
+  parameters:
+    settings:
+      networkIsolationPolicy: Permissive
+    # The image is based on Windows Server 2022 (build 20348); a Windows Server 2022 host runs it with process isolation.
+    pool:
+      name: Azure-Pipelines-1ESPT-ExDShared
+      image: windows-2022
+      os: windows
+    sdl:
+      sourceAnalysisPool:
+        name: Azure-Pipelines-1ESPT-ExDShared
+        image: windows-latest
+        os: windows
+    stages:
+      - stage: Build
+        displayName: Build Microsoft Store packager image
+        condition: ${{ eq(parameters.imageTag, 'none') }}
+        lockBehavior: sequential
+        jobs:
+          - job: BuildImage
+            timeoutInMinutes: 150
+            steps:
+              - checkout: self
+                clean: true
+                persistCredentials: false
+                fetchDepth: 1
+                fetchTags: false
+
+              - pwsh: |
+                  $ErrorActionPreference = 'Stop'
+                  if ($env:BUILD_SOURCEBRANCH -cne 'refs/heads/main' -or
+                      $env:BUILD_REASON -cnotin @('Manual', 'IndividualCI', 'BatchedCI') -or
+                      $env:BUILD_REPOSITORY_NAME -cne 'pwa-builder/PWABuilder') {
+                      throw 'Only manual or CI builds of pwa-builder/PWABuilder main are supported.'
+                  }
+                  if ($env:BUILD_SOURCEVERSION -cnotmatch '^[0-9a-f]{40}$' -or
+                      $env:BUILD_BUILDID -notmatch '^[0-9]+$' -or
+                      $env:SYSTEM_JOBATTEMPT -notmatch '^[0-9]+$') {
+                      throw 'Missing or invalid Azure Pipelines source/build identifiers.'
+                  }
+                  $tag = "pwabuilder.azurecr.io/pwa-windows:staging-$env:BUILD_SOURCEVERSION-$env:BUILD_BUILDID-$env:SYSTEM_JOBATTEMPT"
+                  Write-Host "Agent OS: $([Environment]::OSVersion.VersionString)"
+                  $service = Get-Service -Name docker
+                  if ($service.Status -ne 'Running') { Start-Service -InputObject $service }
+                  $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
+                  $dockerOs = $null
+                  for ($attempt = 0; $attempt -lt 12 -and $null -eq $dockerOs; $attempt++) {
+                      $dockerOs = & docker info --format '{{.OSType}}'
+                      if ($LASTEXITCODE -ne 0) {
+                          $dockerOs = $null
+                          Start-Sleep -Seconds 5
+                      }
+                  }
+                  if ($dockerOs -cne 'windows') {
+                      throw 'A working Docker daemon running Windows containers is required.'
+                  }
+                  Write-Host "##vso[task.setvariable variable=BuiltImageTag]$tag"
+                displayName: Validate trusted source and Docker
+                workingDirectory: $(Build.SourcesDirectory)
+
+              - pwsh: |
+                  $ErrorActionPreference = 'Stop'
+                  $ProgressPreference = 'SilentlyContinue'
+                  # The CLI key is a secret pipeline variable defined in Azure DevOps, not in this repository.
+                  if ([string]::IsNullOrWhiteSpace($env:PWABUILDER_CLI_KEY) -or $env:PWABUILDER_CLI_KEY.StartsWith('$(')) {
+                      throw "Define the secret pipeline variable 'pwabuilderCliKey' in Azure DevOps (Edit pipeline > Variables)."
+                  }
+                  $destination = Join-Path $env:BUILD_SOURCESDIRECTORY 'apps/pwabuilder-microsoft-store/Resources/cli/PWABuilder'
+                  $zip = Join-Path $env:AGENT_TEMPDIRECTORY ('pwabuilder-cli-' + [guid]::NewGuid().ToString('N') + '.zip')
+                  try {
+                      $uri = 'https://pwabuilder.com/api/MsStorePackages/cli?key=' + [uri]::EscapeDataString($env:PWABUILDER_CLI_KEY)
+                      try {
+                          Invoke-WebRequest -Uri $uri -OutFile $zip -TimeoutSec 600 -MaximumRedirection 5
+                      } catch {
+                          throw "Could not download the PWABuilder CLI: $($_.Exception.Message)"
+                      }
+                      $size = (Get-Item -LiteralPath $zip).Length
+                      if ($size -lt 1024) {
+                          throw "The downloaded PWABuilder CLI is too small ($size bytes); the API likely returned an error."
+                      }
+                      Add-Type -AssemblyName System.IO.Compression.FileSystem
+                      try {
+                          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+                          $entryCount = $archive.Entries.Count
+                          $archive.Dispose()
+                      } catch {
+                          throw 'The downloaded PWABuilder CLI is not a valid zip archive.'
+                      }
+                      if ($entryCount -lt 1) { throw 'The downloaded PWABuilder CLI archive is empty.' }
+                      New-Item -ItemType Directory -Path $destination -Force | Out-Null
+                      [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $destination, $true)
+                      if (-not (Test-Path -LiteralPath (Join-Path $destination 'pwa_builder.exe') -PathType Leaf)) {
+                          throw 'The PWABuilder CLI archive does not contain pwa_builder.exe at its root.'
+                      }
+                      Write-Host "Extracted $entryCount PWABuilder CLI entries:"
+                      Get-ChildItem -LiteralPath $destination -Recurse -File -Name | ForEach-Object {
+                          Write-Host "  $_ ($((Get-Item -LiteralPath (Join-Path $destination $_)).Length) bytes)"
+                      }
+                  } finally {
+                      if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+                  }
+                displayName: Download PWABuilder CLI
+                workingDirectory: $(Build.SourcesDirectory)
+                env:
+                  PWABUILDER_CLI_KEY: $(pwabuilderCliKey)
+
+              - pwsh: |
+                  $ErrorActionPreference = 'Stop'
+                  if ($env:IMAGE_TAG -cnotmatch '^pwabuilder\.azurecr\.io/pwa-windows:staging-[0-9a-f]{40}-[0-9]+-[0-9]+$') {
+                      throw 'The image tag is missing or invalid.'
+                  }
+                  if ([string]::IsNullOrWhiteSpace($env:SYSTEM_ACCESSTOKEN)) {
+                      throw 'System.AccessToken is required to restore packages from the configured package feed.'
+                  }
+                  # The NuGet feed URL is a pipeline variable defined in Azure DevOps, not in this repository.
+                  if ([string]::IsNullOrWhiteSpace($env:NUGET_FEED_URL) -or $env:NUGET_FEED_URL.StartsWith('$(') -or
+                      $env:NUGET_FEED_URL -cnotmatch '^https://\S+$') {
+                      throw "Define the pipeline variable 'nugetFeedUrl' in Azure DevOps (Edit pipeline > Variables) as an https URL."
+                  }
+                  # Windows images use the classic builder, which has no build secrets. The token is passed from the
+                  # environment (not the command line) to a build-only stage, so it never reaches the pushed image.
+                  $env:NUGET_FEED_TOKEN = $env:SYSTEM_ACCESSTOKEN
+                  try {
+                      & docker build --pull --no-cache --isolation process --memory 2GB `
+                          --file apps/pwabuilder-microsoft-store/Dockerfile --tag $env:IMAGE_TAG `
+                          --build-arg NUGET_FEED_URL --build-arg NUGET_FEED_TOKEN `
+                          apps/pwabuilder-microsoft-store
+                      if ($LASTEXITCODE -ne 0) { throw 'Docker build failed.' }
+                  } finally {
+                      Remove-Item Env:NUGET_FEED_TOKEN
+                      # Remove the dangling build-stage images, which hold the feed settings.
+                      & docker image prune --force | Out-Null
+                  }
+                  $history = (& docker history --no-trunc --format '{{.CreatedBy}}' $env:IMAGE_TAG) -join "`n"
+                  if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the built image history.' }
+                  $inspect = (& docker image inspect $env:IMAGE_TAG) -join "`n"
+                  if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the built image.' }
+                  if ($history.Contains($env:SYSTEM_ACCESSTOKEN) -or $history.Contains('NUGET_FEED') -or
+                      $inspect.Contains($env:SYSTEM_ACCESSTOKEN) -or $inspect.Contains('NUGET_FEED')) {
+                      throw 'The built image unexpectedly contains package feed settings; refusing to continue.'
+                  }
+                  Write-Host "Built $env:IMAGE_TAG"
+                displayName: Build image
+                workingDirectory: $(Build.SourcesDirectory)
+                env:
+                  SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+                  NUGET_FEED_URL: $(nugetFeedUrl)
+                  IMAGE_TAG: $(BuiltImageTag)
+
+              - ${{ if eq(parameters.deployStaging, true) }}:
+                  - task: AzureCLI@2
+                    name: PushImage
+                    displayName: Push and lock unique image tag
+                    inputs:
+                      azureSubscription: ${{ variables.armServiceConnection }}
+                      scriptType: pscore
+                      scriptLocation: inlineScript
+                      visibleAzLogin: false
+                      addSpnToEnvironment: false
+                      useGlobalConfig: false
+                      workingDirectory: $(Build.SourcesDirectory)
+                      inlineScript: |
+                        $ErrorActionPreference = 'Stop'
+                        $subscription = & az account show --query id --output tsv --only-show-errors
+                        if ($LASTEXITCODE -ne 0 -or $subscription -ne $env:EXPECTED_SUBSCRIPTION_ID) {
+                            throw 'The ARM service connection is not using the expected PWA Builder subscription.'
+                        }
+                        if ($env:IMAGE_TAG -cnotmatch '^pwabuilder\.azurecr\.io/pwa-windows:staging-[0-9a-f]{40}-[0-9]+-[0-9]+$') {
+                            throw 'The built image tag is missing or invalid.'
+                        }
+                        $repositoryTag = $env:IMAGE_TAG -replace '^pwabuilder\.azurecr\.io/', ''
+                        $dockerConfig = Join-Path $env:AGENT_TEMPDIRECTORY ("pwabuilder-acr-" + [guid]::NewGuid().ToString('N'))
+                        New-Item -ItemType Directory -Path $dockerConfig | Out-Null
+                        $env:DOCKER_CONFIG = $dockerConfig
+                        try {
+                            & az acr login --name pwabuilder --resource-group pwabuilder-registry --only-show-errors
+                            if ($LASTEXITCODE -ne 0) { throw 'ACR login failed.' }
+                            & docker push $env:IMAGE_TAG
+                            if ($LASTEXITCODE -ne 0) { throw 'Docker push failed.' }
+                            $digestsJson = & docker image inspect --format '{{json .RepoDigests}}' $env:IMAGE_TAG
+                            if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the pushed image.' }
+                            $matches = @($digestsJson | ConvertFrom-Json | Where-Object {
+                                $_ -cmatch '^pwabuilder\.azurecr\.io/pwa-windows@sha256:[0-9a-f]{64}$'
+                            })
+                            if ($matches.Count -ne 1) {
+                                throw 'Docker did not return exactly one expected immutable registry digest.'
+                            }
+                            $digest = $matches[0] -replace '^.*@', ''
+                            Write-Host "Pushed image digest: $($matches[0])"
+                        } finally {
+                            Remove-Item -LiteralPath $dockerConfig -Recurse -Force
+                            Remove-Item Env:DOCKER_CONFIG
+                        }
+                        # Windows App Service misparses digest references, so deploy this unique tag and lock it instead.
+                        & az acr repository update --name pwabuilder --image $repositoryTag --write-enabled false --delete-enabled false --output none --only-show-errors
+                        if ($LASTEXITCODE -ne 0) { throw 'Could not lock the image tag.' }
+                        $registryJson = & az acr repository show --name pwabuilder --image $repositoryTag --output json --only-show-errors
+                        if ($LASTEXITCODE -ne 0) { throw 'Could not read the locked image tag back from the registry.' }
+                        $registryImage = $registryJson | ConvertFrom-Json
+                        if ($registryImage.digest -cne $digest -or
+                            $registryImage.changeableAttributes.writeEnabled -ne $false -or
+                            $registryImage.changeableAttributes.deleteEnabled -ne $false) {
+                            throw 'The registry tag is not locked to the pushed digest.'
+                        }
+                        Write-Host "##vso[task.setvariable variable=imageReference;isOutput=true]$env:IMAGE_TAG"
+                        Write-Host "Pushed and locked: $env:IMAGE_TAG ($digest)"
+                    env:
+                      EXPECTED_SUBSCRIPTION_ID: $(expectedSubscriptionId)
+                      IMAGE_TAG: $(BuiltImageTag)
+
+      - ${{ if or(eq(parameters.deployStaging, true), ne(parameters.imageTag, 'none')) }}:
+          - stage: Deploy
+            displayName: Deploy Microsoft Store packager staging only
+            ${{ if eq(parameters.imageTag, 'none') }}:
+              dependsOn: Build
+            ${{ else }}:
+              dependsOn: []
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), in(variables['Build.Reason'], 'Manual', 'IndividualCI', 'BatchedCI'))
+            lockBehavior: sequential
+            variables:
+              ${{ if eq(parameters.imageTag, 'none') }}:
+                imageReference: $[ stageDependencies.Build.BuildImage.outputs['PushImage.imageReference'] ]
+              ${{ else }}:
+                imageReference: pwabuilder.azurecr.io/pwa-windows:${{ parameters.imageTag }}
+            jobs:
+              - job: DeployStaging
+                timeoutInMinutes: 90
+                templateContext:
+                  type: releaseJob
+                  isProduction: true
+                steps:
+                  - checkout: none
+                  - task: AzureCLI@2
+                    displayName: Pin staging image tag, restart, and check readiness
+                    inputs:
+                      azureSubscription: ${{ variables.armServiceConnection }}
+                      scriptType: pscore
+                      scriptLocation: inlineScript
+                      visibleAzLogin: false
+                      addSpnToEnvironment: false
+                      useGlobalConfig: false
+                      inlineScript: |
+                        $ErrorActionPreference = 'Stop'
+                        if ($env:IMAGE_REFERENCE -cnotmatch '^pwabuilder\.azurecr\.io/pwa-windows:staging-[0-9a-f]{40}-[0-9]+-[0-9]+$') {
+                            throw 'No valid staging image tag was supplied by this run (expected staging-<40 hex commit>-<build>-<attempt>).'
+                        }
+                        $subscription = & az account show --query id --output tsv --only-show-errors
+                        if ($LASTEXITCODE -ne 0 -or $subscription -ne $env:EXPECTED_SUBSCRIPTION_ID) {
+                            throw 'The ARM service connection is not using the expected PWA Builder subscription.'
+                        }
+                        $slotId = "/subscriptions/$subscription/resourceGroups/pwabuilder-prod/providers/Microsoft.Web/sites/pwabuilder-windows-docker/slots/staging"
+                        $apiVersion = '2024-11-01'
+                        $slotUrl = "https://management.azure.com${slotId}?api-version=$apiVersion"
+                        $configUrl = "https://management.azure.com${slotId}/config/web?api-version=$apiVersion"
+                        $slotJson = & az rest --method get --url $slotUrl --output json --only-show-errors
+                        if ($LASTEXITCODE -ne 0) { throw 'Could not read the existing staging slot.' }
+                        $slot = $slotJson | ConvertFrom-Json
+                        if ($slot.properties.reserved -ne $false -or $slot.properties.isXenon -ne $true -or $slot.properties.state -ne 'Running') {
+                            throw 'Staging must already be an enabled, running Windows container slot; this pipeline does not provision or start stopped slots.'
+                        }
+                        $hostName = [string] $slot.properties.defaultHostName
+                        if ($hostName -cnotmatch '^pwabuilder-windows-docker-staging(?:-[a-z0-9]+)?(?:\.[a-z0-9-]+)?\.azurewebsites\.net$') {
+                            throw 'Staging has an unexpected default hostname; review the target before deploying.'
+                        }
+                        $configJson = & az rest --method get --url $configUrl --output json --only-show-errors
+                        if ($LASTEXITCODE -ne 0) { throw 'Could not read staging configuration.' }
+                        $config = $configJson | ConvertFrom-Json
+                        if (-not [string]::IsNullOrWhiteSpace($config.properties.autoSwapSlotName)) {
+                            throw 'Staging has auto-swap configured. Disable it through an approved configuration change before using this pipeline.'
+                        }
+                        if ($config.properties.windowsFxVersion -notlike 'DOCKER|*') {
+                            throw 'Expected an existing Windows Docker container slot.'
+                        }
+                        if ($config.properties.acrUseManagedIdentityCreds -ne $true) {
+                            throw 'Configure and verify staging managed-identity ACR pulls before deploying.'
+                        }
+                        $repositoryTag = $env:IMAGE_REFERENCE -replace '^pwabuilder\.azurecr\.io/', ''
+                        $registryJson = & az acr repository show --name pwabuilder --image $repositoryTag --output json --only-show-errors
+                        if ($LASTEXITCODE -ne 0) { throw 'The image tag was not found in the pwabuilder registry.' }
+                        $registryImage = $registryJson | ConvertFrom-Json
+                        if ($registryImage.changeableAttributes.writeEnabled -ne $false -or $registryImage.changeableAttributes.deleteEnabled -ne $false) {
+                            throw 'The image tag is not locked (write and delete disabled), so it could change after deployment; refusing to deploy it.'
+                        }
+                        if ([string] $registryImage.digest -cnotmatch '^sha256:[0-9a-f]{64}$') {
+                            throw 'The registry did not return a valid digest for the image tag.'
+                        }
+                        $previousWindowsFxVersion = [string] $config.properties.windowsFxVersion
+                        $newWindowsFxVersion = "DOCKER|$env:IMAGE_REFERENCE"
+                        Write-Host "Previous staging image: $previousWindowsFxVersion"
+                        Write-Host "New staging image: $env:IMAGE_REFERENCE ($($registryImage.digest))"
+
+                        function Invoke-SlotAction([string] $action) {
+                            & az rest --method post --url "https://management.azure.com${slotId}/${action}?api-version=$apiVersion" --output none --only-show-errors
+                            if ($LASTEXITCODE -ne 0) { throw "Could not $action staging." }
+                        }
+
+                        # Stop first so that the old container cannot answer readiness checks for the new image.
+                        function Set-PreviewImage([string] $windowsFxVersion) {
+                            Invoke-SlotAction 'stop'
+                            $updateError = $null
+                            $bodyPath = Join-Path $env:AGENT_TEMPDIRECTORY ("pwabuilder-staging-" + [guid]::NewGuid().ToString('N') + '.json')
+                            try {
+                                @{ properties = @{ windowsFxVersion = $windowsFxVersion } } |
+                                    ConvertTo-Json -Compress | Set-Content -LiteralPath $bodyPath -Encoding utf8
+                                & az rest --method patch --url $configUrl --body "@$bodyPath" --output none --only-show-errors
+                                if ($LASTEXITCODE -ne 0) { throw 'Could not update the staging image reference.' }
+                                $configuredImage = & az rest --method get --url $configUrl --query properties.windowsFxVersion --output tsv --only-show-errors
+                                if ($LASTEXITCODE -ne 0 -or $configuredImage -cne $windowsFxVersion) {
+                                    throw 'Staging did not persist the requested image reference.'
+                                }
+                            } catch {
+                                $updateError = $_.Exception.Message
+                            } finally {
+                                if (Test-Path -LiteralPath $bodyPath) { Remove-Item -LiteralPath $bodyPath }
+                            }
+                            Invoke-SlotAction 'start'
+                            if ($null -ne $updateError) { throw $updateError }
+                        }
+
+                        function Wait-Preview([int] $timeoutSeconds) {
+                            $url = "https://$hostName/"
+                            $timer = [System.Diagnostics.Stopwatch]::StartNew()
+                            while ($timer.Elapsed.TotalSeconds -lt $timeoutSeconds) {
+                                $remaining = $timeoutSeconds - $timer.Elapsed.TotalSeconds
+                                $requestTimeout = [int] [Math]::Max(1, [Math]::Min(30, [Math]::Floor($remaining)))
+                                try {
+                                    $response = Invoke-WebRequest -Uri $url -TimeoutSec $requestTimeout -MaximumRedirection 0 -SkipHttpErrorCheck
+                                } catch [System.Net.Http.HttpRequestException] {
+                                    Write-Host "Waiting for staging: $($_.Exception.Message)"
+                                    $response = $null
+                                } catch [System.Threading.Tasks.TaskCanceledException] {
+                                    Write-Host 'Waiting for staging: HTTP request timed out.'
+                                    $response = $null
+                                }
+                                if ($null -ne $response -and $response.StatusCode -eq 200) {
+                                    Write-Host "Staging returned HTTP 200: $url"
+                                    return $true
+                                }
+                                if ($null -ne $response) { Write-Host "Waiting for staging: HTTP $($response.StatusCode)." }
+                                $sleepSeconds = [Math]::Min(15, [Math]::Max(0, $timeoutSeconds - $timer.Elapsed.TotalSeconds))
+                                if ($sleepSeconds -gt 0) { Start-Sleep -Seconds $sleepSeconds }
+                            }
+                            return $false
+                        }
+
+                        function Write-StartupDiagnostics {
+                            $logZip = Join-Path $env:AGENT_TEMPDIRECTORY ("pwabuilder-staging-logs-" + [guid]::NewGuid().ToString('N') + '.zip')
+                            try {
+                                & az webapp log download --name pwabuilder-windows-docker --resource-group pwabuilder-prod --slot staging --log-file $logZip --only-show-errors
+                                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $logZip)) {
+                                    Write-Host 'Could not download staging diagnostics.'
+                                    return
+                                }
+                                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                                $archive = [System.IO.Compression.ZipFile]::OpenRead($logZip)
+                                try {
+                                    $entries = @($archive.Entries | Where-Object { $_.Name -match '(?i)docker.*\.(log|txt)$' } |
+                                        Sort-Object LastWriteTime -Descending | Select-Object -First 2)
+                                    foreach ($entry in $entries) {
+                                        $reader = [System.IO.StreamReader]::new($entry.Open())
+                                        try { $lines = $reader.ReadToEnd() -split "`r?`n" } finally { $reader.Dispose() }
+                                        Write-Host "Last lines of $($entry.FullName):"
+                                        # Neutralize logging commands so container output cannot drive the pipeline.
+                                        $lines | Select-Object -Last 100 | ForEach-Object { Write-Host ('  ' + ($_ -replace '#(?=#)', '#-')) }
+                                    }
+                                } finally {
+                                    $archive.Dispose()
+                                }
+                            } catch {
+                                Write-Host "Could not read staging diagnostics: $($_.Exception.Message)"
+                            } finally {
+                                if (Test-Path -LiteralPath $logZip) { Remove-Item -LiteralPath $logZip -Force }
+                            }
+                        }
+
+                        $deployFailure = $null
+                        try {
+                            Set-PreviewImage $newWindowsFxVersion
+                            if (-not (Wait-Preview 1800)) { $deployFailure = 'Staging did not return HTTP 200 within 30 minutes.' }
+                        } catch {
+                            $deployFailure = $_.Exception.Message
+                        }
+                        if ($null -eq $deployFailure) {
+                            Write-Host "Configured image: $env:IMAGE_REFERENCE"
+                            Write-Host 'Next, verify the Microsoft Store packaging flow in the staging environment.'
+                            return
+                        }
+
+                        Write-Host "##vso[task.logissue type=error]Deploy failed: $deployFailure"
+                        Write-StartupDiagnostics
+                        if ($previousWindowsFxVersion -ceq $newWindowsFxVersion) {
+                            throw "$deployFailure The previous image is the same image, so there is nothing to roll back to."
+                        }
+                        Write-Host "Rolling back staging to: $previousWindowsFxVersion"
+                        $rolledBack = $false
+                        try {
+                            Set-PreviewImage $previousWindowsFxVersion
+                            $rolledBack = Wait-Preview 1200
+                        } catch {
+                            Write-Host "Rollback error: $($_.Exception.Message)"
+                        }
+                        if ($rolledBack) {
+                            throw "$deployFailure Rolled back: staging is serving the previous image again ($previousWindowsFxVersion)."
+                        }
+                        throw "$deployFailure Rollback to the previous image did not return HTTP 200 either; staging needs manual attention (check that the slot is started)."
+                    env:
+                      EXPECTED_SUBSCRIPTION_ID: $(expectedSubscriptionId)
+                      IMAGE_REFERENCE: $(imageReference)
