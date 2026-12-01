@@ -65,6 +65,11 @@ CVE-2026-102276, CVE-2026-102278, and GHSA-q2hr-2g5m-vwhr. This version is
 available in the container build's configured npm mirror; 5.0.13 is not.
 The production tree also includes patched `node-forge`, `minimatch`, `qs`,
 `follow-redirects`, and MSAL Node (through `@azure/identity`).
+Azure Monitor's HTTP instrumentation is overridden to 0.222.0 to redact signed
+URL credentials on incoming request spans (GHSA-3v2p-hm54-8qcq). The privacy
+regression test exercises the instrumentation resolved by Azure Monitor without
+exporting telemetry to an external service. Remove the override only when Azure
+Monitor's dependency range excludes vulnerable versions.
 Keep the lockfile committed: the container installs it with `npm ci` and retains
 these transitive dependencies after pruning development packages.
 The image installs Node.js 24.22.3 and upgrades Ubuntu packages during the build
