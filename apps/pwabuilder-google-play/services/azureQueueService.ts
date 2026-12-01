@@ -1,5 +1,6 @@
 import { QueueClient, QueueServiceClient } from "@azure/storage-queue";
 import { DefaultAzureCredential } from "@azure/identity";
+import { resolveQueueName } from "../utils/queue-name.js";
 
 /**
  * Service for interacting with Azure Queue Storage for job queuing.
@@ -109,8 +110,7 @@ export class AzureQueueService {
     }
 
     private getQueueName(): string {
-        // Use a different queue in production vs non-production
-        return process.env.NODE_ENV === "production" ? "googleplay-package-jobs-prod" : "googleplay-package-jobs-nonprod";
+        return resolveQueueName();
     }
 }
 
