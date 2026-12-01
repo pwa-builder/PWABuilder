@@ -1,5 +1,10 @@
 # ─── PRELIMINAR: Ubuntu base con Android/Java toolchain ───────────────────────
-FROM --platform=linux/amd64 ubuntu:24.04  AS ubuntu
+# Optional overrides for build environments that cannot reach Docker Hub or archive.ubuntu.com, for example
+#   --build-arg UBUNTU_IMAGE=mcr.microsoft.com/mirror/docker/library/ubuntu:24.04
+#   --build-arg UBUNTU_MIRROR_HOST=azure.archive.ubuntu.com
+# Leave them unset to use the defaults.
+ARG UBUNTU_IMAGE=ubuntu:24.04
+FROM --platform=linux/amd64 ${UBUNTU_IMAGE}  AS ubuntu
 
 ARG ANDROID_SDK_TOOLS_VERSION="15641748"
 ARG NODE_VERSION="24.x"
@@ -28,7 +33,14 @@ ENV PATH="${JENV_ROOT}/shims:${JENV_ROOT}/bin:$JAVA_HOME/bin:$PATH:$ANDROID_SDK_
 FROM ubuntu AS pre-base
 ARG TERM=dumb
 ARG DEBIAN_FRONTEND=noninteractive
+ARG UBUNTU_MIRROR_HOST=
 WORKDIR ${DIRWORK}
+
+RUN if [ -n "$UBUNTU_MIRROR_HOST" ]; then \
+      for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
+        if [ -f "$f" ]; then sed -i -e "s#//archive.ubuntu.com#//${UBUNTU_MIRROR_HOST}#g" -e "s#//security.ubuntu.com#//${UBUNTU_MIRROR_HOST}#g" "$f"; fi; \
+      done; \
+    fi
 
 RUN echo export JAVA_HOME="/usr/lib/jvm/java-17-openjdk-$(uname -m)/" >> /etc/jdk.env && \
     echo . /etc/jdk.env >> /etc/bash.bashrc && echo . /etc.jdk.env >> /etc/profile && \
@@ -58,7 +70,11 @@ FROM pre-base AS base
 #     resolves it; scanners read the jar's internal metadata and see 3.18.0.
 #   * Guava is updated in place to 33.7.2-jre for GHSA-xxph-c9ww-hj94,
 #     preserving the SDK's manifest references in the same way.
-RUN wget --quiet -O sdk-tools.zip \
+# The replacement jars come from Maven Central by default. A build that cannot reach it can supply
+# the optional BuildKit secret "mavenrepo": a shell file that sets MAVEN_BASE_URL (a Maven repository
+# that proxies Maven Central), MAVEN_USER and MAVEN_TOKEN. The SHA-256 checks apply either way.
+RUN --mount=type=secret,id=mavenrepo,required=false \
+    wget --quiet -O sdk-tools.zip \
     "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_SDK_TOOLS_VERSION}_latest.zip" && \
     mkdir -p "$ANDROID_HOME/cmdline-tools" && \
     unzip -q sdk-tools.zip -d "$ANDROID_HOME/cmdline-tools" && \
@@ -73,11 +89,19 @@ RUN wget --quiet -O sdk-tools.zip \
     echo yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "build-tools;34.0.0" && \
     echo yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses && \
     rm -rf "$ANDROID_HOME/cmdline-tools/latest/lib/external/lint-psi" && \
-    wget --quiet -O "$ANDROID_HOME/cmdline-tools/latest/lib/external/org/apache/commons/commons-lang3/3.16.0/commons-lang3-3.16.0.jar" \
-    "https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar" && \
-    wget --quiet -O "$ANDROID_HOME/cmdline-tools/latest/lib/external/com/google/guava/guava/33.3.1-jre/guava-33.3.1-jre.jar" \
-    "https://repo1.maven.org/maven2/com/google/guava/guava/33.7.2-jre/guava-33.7.2-jre.jar" && \
-    echo "b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c  $ANDROID_HOME/cmdline-tools/latest/lib/external/com/google/guava/guava/33.3.1-jre/guava-33.3.1-jre.jar" | sha256sum -c -
+    sdklib="$ANDROID_HOME/cmdline-tools/latest/lib/external" && \
+    maven_fetch() { \
+      if [ -s /run/secrets/mavenrepo ]; then \
+        . /run/secrets/mavenrepo && \
+        curl -fsSL --retry 3 --max-time 180 -u "$MAVEN_USER:$MAVEN_TOKEN" -o "$2" "$MAVEN_BASE_URL/$1"; \
+      else \
+        curl -fsSL --retry 3 --max-time 180 -o "$2" "https://repo1.maven.org/maven2/$1"; \
+      fi; \
+    } && \
+    maven_fetch org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar "$sdklib/org/apache/commons/commons-lang3/3.16.0/commons-lang3-3.16.0.jar" && \
+    maven_fetch com/google/guava/guava/33.7.2-jre/guava-33.7.2-jre.jar "$sdklib/com/google/guava/guava/33.3.1-jre/guava-33.3.1-jre.jar" && \
+    echo "4eeeae8d20c078abb64b015ec158add383ac581571cddc45c68f0c9ae0230720  $sdklib/org/apache/commons/commons-lang3/3.16.0/commons-lang3-3.16.0.jar" | sha256sum -c - && \
+    echo "b530942257fb935f8b2cfaa5f8eb5bd59c555fd8e8d01b8ce98912e077ea606c  $sdklib/com/google/guava/guava/33.3.1-jre/guava-33.3.1-jre.jar" | sha256sum -c -
 
 
 FROM base AS jenv-base
