@@ -39,10 +39,8 @@ $AppCatalog = @{
         QueueSetting = 'AppSettings__AnalysisJobQueueName'; QueuePrefix = 'analysis-jobs'
     }
     'pwabuilder-cloudapk' = @{
-        # The packager reads its queue name from NODE_ENV only (no per-slot setting), so PR slots share the
-        # non-production queue with staging until the app supports a queue-name setting.
         SourceSlot = 'staging'; Windows = $false; AcrRepository = 'pwabuilder/cloudapk-prod'; ReadyPath = '/ping'
-        QueueSetting = $null; QueuePrefix = $null
+        QueueSetting = 'PACKAGE_JOB_QUEUE_NAME'; QueuePrefix = 'googleplay-package-jobs'
     }
     'pwabuilder-windows-docker' = @{
         SourceSlot = 'staging'; Windows = $true; AcrRepository = 'pwa-windows'; ReadyPath = '/'
