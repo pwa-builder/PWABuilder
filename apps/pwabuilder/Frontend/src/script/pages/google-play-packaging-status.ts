@@ -14,6 +14,7 @@ import '@awesome.me/webawesome/dist/components/icon/icon.js';
 import '@awesome.me/webawesome/dist/components/spinner/spinner.js';
 import { packageSupportIssueBody } from "../utils/package-job-access";
 import { PackageDeliveryDiagnostics, packageFailureDetails, PackageRequestError } from "../utils/package-delivery-diagnostics";
+import { classifyGooglePlayFailure, failureExcerpt, googlePlayIssueTitle, GooglePlayFailureInfo } from "../utils/google-play-failure";
 
 /**
  * A page that shows the status of a Google Play packaging job.
@@ -128,7 +129,7 @@ export class GooglePlayPackagingStatus extends LitElement {
         }
 
         if (this.hasFailed) {
-            const failureTitle = this.hasForbiddenAnalysisFailure() ? "Your web host is blocking PWABuilder" : "Unable to create Google Play package";
+            const failureTitle = this.hasForbiddenAnalysisFailure() ? "Your web host is blocking PWABuilder" : this.describeFailure().headerTitle;
             return html`
                 <h2 class="page-title">
                     <wa-icon name="exclamation-octagon"></wa-icon>
@@ -156,7 +157,7 @@ export class GooglePlayPackagingStatus extends LitElement {
         }
 
         if (this.job.status === "Failed") {
-            const failureTitle = this.hasForbiddenAnalysisFailure() ? "Your web host is blocking PWABuilder" : "Unable to create Google Play package";
+            const failureTitle = this.hasForbiddenAnalysisFailure() ? "Your web host is blocking PWABuilder" : this.describeFailure().headerTitle;
             return html`
                 <h2 class="page-title">
                     <wa-icon name="exclamation-octagon"></wa-icon>
@@ -206,9 +207,14 @@ export class GooglePlayPackagingStatus extends LitElement {
         }
 
         if (this.job?.status === "Failed" || this.hasFailed) {
-            const title = encodeURIComponent("Error creating Google Play package");
+            const failure = this.describeFailure();
+            const title = encodeURIComponent(googlePlayIssueTitle(failure));
             const reference = this.job?.supportReference || (this.jobId ? localStorage.getItem(`package-support:${this.jobId}`) : null);
-            const body = encodeURIComponent(packageSupportIssueBody(reference));
+            const body = encodeURIComponent(packageSupportIssueBody(reference, {
+                summary: failure.label,
+                pwaUrl: this.job?.pwaUrl,
+                excerpt: failureExcerpt([...this.logs, ...(this.job?.errors ?? [])])
+            }));
             if (this.hasForbiddenAnalysisFailure()) {
                 return html`
                     <div class="card-footer" slot="footer">
@@ -221,7 +227,12 @@ export class GooglePlayPackagingStatus extends LitElement {
             const retryDownloadButton = this.hasDownloadFailed
                 ? html`<wa-button variant="brand" ?loading="${this.isDownloading}" ?disabled="${this.isDownloading}" @click="${this.retryDownload}">Retry download</wa-button>`
                 : html``;
+            // When the cause is something the user can fix, say so before the bug report so they can act first.
+            const fixHint = failure.userFixable && failure.hint && !this.hasDownloadFailed
+                ? html`<p class="failure-hint" slot="footer">${failure.hint}</p>`
+                : html``;
             return html`
+                ${fixHint}
                 <div class="card-footer" slot="footer">
                     ${retryDownloadButton}
                     <wa-button @click="${this.retryJob}">Create a new package</wa-button>
@@ -455,6 +466,13 @@ export class GooglePlayPackagingStatus extends LitElement {
                 behavior: "smooth"
             });
         }
+    }
+
+    // Reads the job's logs and errors and names the failure, so the heading, the inline
+    // hint, and the bug report all describe the specific problem rather than a generic error.
+    private describeFailure(): GooglePlayFailureInfo {
+        const lines = [...this.logs, ...(this.job?.errors ?? [])];
+        return classifyGooglePlayFailure(lines.join("\n"));
     }
 
     private hasForbiddenAnalysisFailure(): boolean {
