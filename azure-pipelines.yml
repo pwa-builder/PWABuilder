@@ -11,17 +11,28 @@ trigger:
     include:
       - apps/pwabuilder/*
       - libraries/*
-      - components/*
-      - scripts/*
+      - scripts/setupDeps.js
+      - scripts/fileHelpers.js
       - Dockerfile.production
-      - package.json
-      - package-lock.json
       - azure-pipelines.yml
-pr: none
+pr:
+  autoCancel: true
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - apps/pwabuilder/*
+      - libraries/*
+      - scripts/setupDeps.js
+      - scripts/fileHelpers.js
+      - Dockerfile.production
+      - azure-pipelines.yml
+      - .azure-pipelines/scripts/*
 
 parameters:
   - name: deployPreview
-    displayName: Push the image and deploy it to the shared preview slot (off = build only, no Azure access). Runs triggered by main always use the default.
+    displayName: Push the image and deploy it to the shared preview slot (off = build only, no Azure access). Runs triggered by main always use the default. Pull request runs always build, push, and deploy their own pr-<number> slot.
     type: boolean
     default: true
   - name: imageDigest
@@ -73,17 +84,39 @@ extends:
 
               - pwsh: |
                   $ErrorActionPreference = 'Stop'
-                  if ($env:BUILD_SOURCEBRANCH -cne 'refs/heads/main' -or
-                      $env:BUILD_REASON -cnotin @('Manual', 'IndividualCI', 'BatchedCI') -or
-                      $env:BUILD_REPOSITORY_NAME -cne 'pwa-builder/PWABuilder') {
-                      throw 'Only manual or CI builds of pwa-builder/PWABuilder main are supported.'
+                  if ($env:BUILD_REPOSITORY_NAME -cne 'pwa-builder/PWABuilder') {
+                      throw 'Only builds of pwa-builder/PWABuilder are supported.'
                   }
-                  if ($env:BUILD_SOURCEVERSION -cnotmatch '^[0-9a-f]{40}$' -or
-                      $env:BUILD_BUILDID -notmatch '^[0-9]+$' -or
+                  if ($env:BUILD_REASON -ceq 'PullRequest') {
+                      # Same-repository pull requests that target main only. Fork builds are refused here as well as by the
+                      # pipeline's fork settings.
+                      if ($env:BUILD_REPOSITORY_PROVIDER -cne 'GitHub' -or
+                          $env:SYSTEM_PULLREQUEST_ISFORK -cne 'False' -or
+                          $env:SYSTEM_PULLREQUEST_TARGETBRANCH -cnotin @('main', 'refs/heads/main') -or
+                          $env:BUILD_SOURCEBRANCH -cnotmatch '^refs/pull/[1-9][0-9]{0,8}/merge$') {
+                          throw 'Only builds of same-repository pull requests that target main are supported.'
+                      }
+                      if ($env:SYSTEM_PULLREQUEST_SOURCECOMMITID -cnotmatch '^[0-9a-f]{40}$') {
+                          throw 'Missing or invalid pull request head commit.'
+                      }
+                      $pullRequest = $env:BUILD_SOURCEBRANCH -replace '^refs/pull/([0-9]+)/merge$', '$1'
+                      # The image is named after the pull request head commit; Build.SourceVersion is only the merge commit.
+                      $tagPrefix = "pr-$pullRequest-$env:SYSTEM_PULLREQUEST_SOURCECOMMITID"
+                  } else {
+                      if ($env:BUILD_SOURCEBRANCH -cne 'refs/heads/main' -or
+                          $env:BUILD_REASON -cnotin @('Manual', 'IndividualCI', 'BatchedCI')) {
+                          throw 'Only manual or CI builds of main, or builds of pull requests that target main, are supported.'
+                      }
+                      if ($env:BUILD_SOURCEVERSION -cnotmatch '^[0-9a-f]{40}$') {
+                          throw 'Missing or invalid Azure Pipelines source identifier.'
+                      }
+                      $tagPrefix = "preview-$env:BUILD_SOURCEVERSION"
+                  }
+                  if ($env:BUILD_BUILDID -notmatch '^[0-9]+$' -or
                       $env:SYSTEM_JOBATTEMPT -notmatch '^[0-9]+$') {
-                      throw 'Missing or invalid Azure Pipelines source/build identifiers.'
+                      throw 'Missing or invalid Azure Pipelines build identifiers.'
                   }
-                  $tag = "pwabuilder.azurecr.io/pwabuilder:preview-$env:BUILD_SOURCEVERSION-$env:BUILD_BUILDID-$env:SYSTEM_JOBATTEMPT"
+                  $tag = "pwabuilder.azurecr.io/pwabuilder:$tagPrefix-$env:BUILD_BUILDID-$env:SYSTEM_JOBATTEMPT"
                   $dockerOs = & docker info --format '{{.OSType}}'
                   if ($LASTEXITCODE -ne 0 -or $dockerOs -cne 'linux') {
                       throw 'A working Linux Docker daemon is required.'
@@ -146,8 +179,12 @@ extends:
                   SYSTEM_ACCESSTOKEN: $(System.AccessToken)
                   NUGET_FEED_URL: $(nugetFeedUrl)
                   NPM_REGISTRY_URL: $(npmRegistryUrl)
+                  SYSTEM_PULLREQUEST_ISFORK: $(System.PullRequest.IsFork)
+                  SYSTEM_PULLREQUEST_PULLREQUESTNUMBER: $(System.PullRequest.PullRequestNumber)
+                  SYSTEM_PULLREQUEST_SOURCECOMMITID: $(System.PullRequest.SourceCommitId)
+                  SYSTEM_PULLREQUEST_TARGETBRANCH: $(System.PullRequest.TargetBranch)
 
-              - ${{ if eq(parameters.deployPreview, true) }}:
+              - ${{ if or(eq(parameters.deployPreview, true), eq(variables['Build.Reason'], 'PullRequest')) }}:
                   - task: AzureCLI@2
                     name: PushImage
                     displayName: Push image and capture immutable digest
@@ -165,7 +202,7 @@ extends:
                         if ($LASTEXITCODE -ne 0 -or $subscription -ne $env:EXPECTED_SUBSCRIPTION_ID) {
                             throw 'The ARM service connection is not using the expected PWA Builder subscription.'
                         }
-                        if ($env:IMAGE_TAG -cnotmatch '^pwabuilder\.azurecr\.io/pwabuilder:preview-[0-9a-f]{40}-[0-9]+-[0-9]+$') {
+                        if ($env:IMAGE_TAG -cnotmatch '^pwabuilder\.azurecr\.io/pwabuilder:(?:preview-[0-9a-f]{40}|pr-[1-9][0-9]{0,8}-[0-9a-f]{40})-[0-9]+-[0-9]+$') {
                             throw 'The built image tag is missing or invalid.'
                         }
                         $dockerConfig = Join-Path $env:AGENT_TEMPDIRECTORY ("pwabuilder-acr-" + [guid]::NewGuid().ToString('N'))
@@ -186,6 +223,7 @@ extends:
                             }
                             $image = $matches[0]
                             Write-Host "##vso[task.setvariable variable=imageReference;isOutput=true]$image"
+                            Write-Host "##vso[task.setvariable variable=imageTag;isOutput=true]$env:IMAGE_TAG"
                             Write-Host "Pushed immutable image: $image"
                         } finally {
                             Remove-Item -LiteralPath $dockerConfig -Recurse -Force
@@ -195,7 +233,7 @@ extends:
                       EXPECTED_SUBSCRIPTION_ID: $(expectedSubscriptionId)
                       IMAGE_TAG: $(BuiltImageTag)
 
-      - ${{ if or(eq(parameters.deployPreview, true), ne(parameters.imageDigest, 'none')) }}:
+      - ${{ if and(ne(variables['Build.Reason'], 'PullRequest'), or(eq(parameters.deployPreview, true), ne(parameters.imageDigest, 'none'))) }}:
           - stage: Deploy
             displayName: Deploy shared preview only
             ${{ if eq(parameters.imageDigest, 'none') }}:
@@ -344,3 +382,44 @@ extends:
                     env:
                       EXPECTED_SUBSCRIPTION_ID: $(expectedSubscriptionId)
                       IMAGE_REFERENCE: $(imageReference)
+
+      # Pull requests: build the same image, then create or update a slot named pr-<number> next to the
+      # shared slot. The shared script is checked out from the pull request itself, so it is not a trust
+      # boundary: keep fork builds disabled and secrets withheld from them in the pipeline's Triggers settings.
+      - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+          - stage: DeployPrSlot
+            displayName: Deploy this pull request's preview slot only
+            dependsOn: Build
+            condition: and(succeeded(), eq(variables['Build.Reason'], 'PullRequest'), eq(variables['System.PullRequest.IsFork'], 'False'), eq(variables['Build.Repository.Name'], 'pwa-builder/PWABuilder'))
+            lockBehavior: sequential
+            variables:
+              prImageReference: $[ stageDependencies.Build.BuildImage.outputs['PushImage.imageReference'] ]
+              prImageTag: $[ stageDependencies.Build.BuildImage.outputs['PushImage.imageTag'] ]
+            jobs:
+              - job: DeployPrSlot
+                timeoutInMinutes: 75
+                steps:
+                  - checkout: self
+                    clean: true
+                    persistCredentials: false
+                    fetchDepth: 1
+                    fetchTags: false
+                  - task: AzureCLI@2
+                    displayName: Create or update the PR slot and check readiness
+                    inputs:
+                      azureSubscription: ${{ variables.armServiceConnection }}
+                      scriptType: pscore
+                      scriptLocation: scriptPath
+                      scriptPath: $(Build.SourcesDirectory)/.azure-pipelines/scripts/manage-pr-slot.ps1
+                      arguments: -Operation Deploy -AppName pwabuilder
+                      visibleAzLogin: false
+                      addSpnToEnvironment: false
+                      useGlobalConfig: false
+                    env:
+                      EXPECTED_SUBSCRIPTION_ID: $(expectedSubscriptionId)
+                      IMAGE_REFERENCE: $(prImageReference)
+                      IMAGE_TAG: $(prImageTag)
+                      SYSTEM_PULLREQUEST_ISFORK: $(System.PullRequest.IsFork)
+                      SYSTEM_PULLREQUEST_PULLREQUESTNUMBER: $(System.PullRequest.PullRequestNumber)
+                      SYSTEM_PULLREQUEST_SOURCECOMMITID: $(System.PullRequest.SourceCommitId)
+                      SYSTEM_PULLREQUEST_TARGETBRANCH: $(System.PullRequest.TargetBranch)
