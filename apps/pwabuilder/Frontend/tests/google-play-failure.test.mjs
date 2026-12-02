@@ -32,6 +32,35 @@ test("the most specific cause wins over the generic service error", () => {
     assert.equal(classifyGooglePlayFailure(mixed).category, "signing-key");
 });
 
+test("the generic Bubblewrap 403 diagnostic line does not brand a failure as host blocking", () => {
+    // packageCreator logs this question for every failure, including a confirmed key or manifest problem.
+    const diagnostic = "Unable to generate app package due to error. Checking if error is 403 Forbidden, timeout, wrong content-type, or invalid image MIME error.";
+    assert.equal(classifyGooglePlayFailure(diagnostic).category, "unknown");
+    assert.equal(classifyGooglePlayFailure(`${diagnostic}\nError signing the app bundle due to what appears to be an invalid signing key file.`).category, "signing-key");
+    // A truly confirmed blocking message is still caught.
+    assert.equal(classifyGooglePlayFailure("Your web app is blocking PWABuilder from accessing your app's images, serving 403 Forbidden errors").category, "web-host-blocking");
+});
+
+test("a recovered image warning does not beat the terminal failure", () => {
+    const logs = [
+        "[warn]: One or more images in your web manifest appear to be missing or invalid. PWABuilder will retry using its image proxy service, which may provide a clearer error message.",
+        "[error]: Error uploading package zip file to Azure Blob Storage."
+    ].join("\n");
+    assert.equal(classifyGooglePlayFailure(logs).category, "service-error");
+    // But a confirmed image failure after the retry still classifies as an image problem.
+    const confirmed = [
+        "[warn]: One or more images in your web manifest appear to be missing or invalid. PWABuilder will retry using its image proxy service.",
+        "[error]: PWABuilder's Bubblewrap couldn't figure out the MIME type for one of the images in your web manifest."
+    ].join("\n");
+    assert.equal(classifyGooglePlayFailure(confirmed).category, "image-problem");
+});
+
+test("the signing key hint does not tell an existing app to generate a new key", () => {
+    const hint = classifyGooglePlayFailure("Error signing the app bundle due to what appears to be an invalid signing key file.").hint;
+    assert.ok(/existing google play app/i.test(hint));
+    assert.ok(/key reset/i.test(hint));
+});
+
 test("the bug report title is differentiated per category", () => {
     const manifest = googlePlayIssueTitle(classifyGooglePlayFailure("web app manifest is broken"));
     const image = googlePlayIssueTitle(classifyGooglePlayFailure("MIME type for one of the images"));

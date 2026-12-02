@@ -41,7 +41,10 @@ const RULES: FailureRule[] = [
         headerTitle: "Your web host is blocking PWABuilder",
         userFixable: true,
         hint: "Your firewall, CDN or Cloudflare is returning 403 to PWABuilder. Temporarily relax it while packaging. See https://docs.pwabuilder.com/#/builder/faq?id=error-403-forbidden-during-analysis-or-packaging",
-        signals: [/403 forbidden/i, /cloudflare is blocking/i, /blocking pwabuilder from accessing/i, /error-403-forbidden/i]
+        // Only the service's confirmed blocking messages. A bare "403 Forbidden" is avoided on purpose: the Bubblewrap
+        // catch logs "Checking if error is 403 Forbidden, timeout, wrong content-type, or invalid image MIME error" for
+        // every failure, so matching it would brand an invalid key or broken manifest as host blocking.
+        signals: [/cloudflare is blocking/i, /blocking pwabuilder from accessing/i, /error-403-forbidden/i]
     },
     {
         category: "broken-manifest",
@@ -64,7 +67,7 @@ const RULES: FailureRule[] = [
         label: "signing key problem",
         headerTitle: "Your signing key could not be used",
         userFixable: true,
-        hint: "Re-upload a valid signing key and its passwords, or choose to let PWABuilder create a new key for you.",
+        hint: "Re-upload a valid signing key and its passwords. Only let PWABuilder create a new key for a new app; for an existing Google Play app, use its registered key or follow Google Play's key reset process.",
         signals: [/invalid signing key/i, /no signing key file was supplied/i, /error signing the app bundle/i]
     },
     {
@@ -95,8 +98,18 @@ const UNKNOWN: GooglePlayFailureInfo = {
  * Reads the combined job logs and errors and names the failure. Never throws;
  * anything it does not recognize comes back as the "unknown" category.
  */
+// Lines the service logs for a problem it then recovers from on its own. They must not decide the
+// category: the image proxy retry can succeed and the job still fail later at a different stage, and
+// that terminal stage is the real cause. Dropping these keeps a recovered image warning from branding
+// a later upload failure as an icon problem.
+const RECOVERED_WARNING = /will retry using its image proxy/i;
+
 export function classifyGooglePlayFailure(text: string | null | undefined): GooglePlayFailureInfo {
-    const haystack = (text ?? "").toString();
+    const haystack = (text ?? "")
+        .toString()
+        .split("\n")
+        .filter(line => !RECOVERED_WARNING.test(line))
+        .join("\n");
     for (const rule of RULES) {
         if (rule.signals.some(signal => signal.test(haystack))) {
             return {
