@@ -1,6 +1,6 @@
-# Save at the PWABuilder repository root. Pools match SFC.Client.Web/pipelines/localization.yml.
+# Pools match SFC.Client.Web/pipelines/localization.yml.
 # Keep StartRight-required SDL, TSA, image-scanning, and release checks enabled.
-name: pwabuilder-preview-$(Date:yyyyMMdd).$(Rev:r)
+name: pwabuilder-google-play-$(Date:yyyyMMdd).$(Rev:r)
 
 trigger:
   batch: true
@@ -9,12 +9,9 @@ trigger:
       - main
   paths:
     include:
-      - apps/pwabuilder/*
-      - libraries/*
-      - scripts/setupDeps.js
-      - scripts/fileHelpers.js
-      - Dockerfile.production
-      - azure-pipelines.yml
+      - apps/pwabuilder-google-play/*
+      - .azure-pipelines/google-play.yml
+
 pr:
   autoCancel: true
   branches:
@@ -22,17 +19,13 @@ pr:
       - main
   paths:
     include:
-      - apps/pwabuilder/*
-      - libraries/*
-      - scripts/setupDeps.js
-      - scripts/fileHelpers.js
-      - Dockerfile.production
-      - azure-pipelines.yml
+      - apps/pwabuilder-google-play/*
       - .azure-pipelines/scripts/*
+      - .azure-pipelines/google-play.yml
 
 parameters:
-  - name: deployPreview
-    displayName: Push the image and deploy it to the shared preview slot (off = build only, no Azure access). Runs triggered by main always use the default. Pull request runs always build, push, and deploy their own pr-<number> slot.
+  - name: deployStaging
+    displayName: Push the image and deploy it to the Google Play packager staging slot (off = build only, no Azure access). Runs triggered by main always use the default. Pull request runs always build, push, and deploy their own pr-<number> slot.
     type: boolean
     default: true
   - name: imageDigest
@@ -110,63 +103,40 @@ extends:
                       if ($env:BUILD_SOURCEVERSION -cnotmatch '^[0-9a-f]{40}$') {
                           throw 'Missing or invalid Azure Pipelines source identifier.'
                       }
-                      $tagPrefix = "preview-$env:BUILD_SOURCEVERSION"
+                      $tagPrefix = "staging-$env:BUILD_SOURCEVERSION"
                   }
                   if ($env:BUILD_BUILDID -notmatch '^[0-9]+$' -or
                       $env:SYSTEM_JOBATTEMPT -notmatch '^[0-9]+$') {
                       throw 'Missing or invalid Azure Pipelines build identifiers.'
                   }
-                  $tag = "pwabuilder.azurecr.io/pwabuilder:$tagPrefix-$env:BUILD_BUILDID-$env:SYSTEM_JOBATTEMPT"
+                  $tag = "pwabuilder.azurecr.io/pwabuilder/cloudapk-prod:$tagPrefix-$env:BUILD_BUILDID-$env:SYSTEM_JOBATTEMPT"
                   $dockerOs = & docker info --format '{{.OSType}}'
                   if ($LASTEXITCODE -ne 0 -or $dockerOs -cne 'linux') {
                       throw 'A working Linux Docker daemon is required.'
                   }
                   if ([string]::IsNullOrWhiteSpace($env:SYSTEM_ACCESSTOKEN)) {
-                      throw 'System.AccessToken is required to restore packages from the configured package feed.'
+                      throw 'System.AccessToken is required to download packages from the configured package feed.'
                   }
-                  # The feed URLs are pipeline variables defined in Azure DevOps, not in this repository.
-                  foreach ($feed in @(
-                      @{ Variable = 'nugetFeedUrl'; Value = $env:NUGET_FEED_URL },
-                      @{ Variable = 'npmRegistryUrl'; Value = $env:NPM_REGISTRY_URL })) {
-                      if ([string]::IsNullOrWhiteSpace($feed.Value) -or $feed.Value.StartsWith('$(') -or
-                          $feed.Value -cnotmatch '^https://\S+$') {
-                          throw "Define the pipeline variable '$($feed.Variable)' in Azure DevOps (Edit pipeline > Variables) as an https URL."
-                      }
+                  # The Maven repository URL is a pipeline variable defined in Azure DevOps, not in this repository.
+                  if ([string]::IsNullOrWhiteSpace($env:MAVEN_FEED_URL) -or $env:MAVEN_FEED_URL.StartsWith('$(') -or
+                      $env:MAVEN_FEED_URL -cnotmatch "^https://[^\s']+$") {
+                      throw "Define the pipeline variable 'mavenFeedUrl' in Azure DevOps (Edit pipeline > Variables) as the https Maven repository URL."
                   }
-                  # Per-run feed config handed to BuildKit as secrets: never written into an image layer
+                  # Per-run credentials handed to BuildKit as a secret: never written into an image layer
                   # or the repository, and deleted when the build ends.
                   $secrets = Join-Path $env:AGENT_TEMPDIRECTORY ('pwabuilder-docker-secrets-' + [guid]::NewGuid().ToString('N'))
                   New-Item -ItemType Directory -Path $secrets | Out-Null
                   try {
-                      $token = [System.Security.SecurityElement]::Escape($env:SYSTEM_ACCESSTOKEN)
-                      $nugetSource = [System.Security.SecurityElement]::Escape($env:NUGET_FEED_URL)
-                      $nugetConfig = Join-Path $secrets 'nuget.config'
-                      @"
-                  <?xml version="1.0" encoding="utf-8"?>
-                  <configuration>
-                    <packageSources>
-                      <clear />
-                      <add key="Feed" value="$nugetSource" />
-                    </packageSources>
-                    <packageSourceCredentials>
-                      <Feed>
-                        <add key="Username" value="build" />
-                        <add key="ClearTextPassword" value="$token" />
-                      </Feed>
-                    </packageSourceCredentials>
-                  </configuration>
-                  "@ | Set-Content -LiteralPath $nugetConfig -Encoding utf8NoBOM
-                      $npmRegistry = $env:NPM_REGISTRY_URL
-                      $npmScope = $npmRegistry -replace '^https?:', ''
-                      $npmrc = Join-Path $secrets '.npmrc'
-                      "registry=$npmRegistry`nalways-auth=true`n${npmScope}:_authToken=$env:SYSTEM_ACCESSTOKEN`n" |
-                          Set-Content -LiteralPath $npmrc -Encoding utf8NoBOM -NoNewline
-                      if (-not $IsWindows) { & chmod 600 $nugetConfig $npmrc }
+                      $mavenRepo = Join-Path $secrets 'mavenrepo'
+                      "MAVEN_BASE_URL='$($env:MAVEN_FEED_URL.TrimEnd('/'))'`nMAVEN_USER=build`nMAVEN_TOKEN=$env:SYSTEM_ACCESSTOKEN`n" |
+                          Set-Content -LiteralPath $mavenRepo -Encoding utf8NoBOM -NoNewline
+                      if (-not $IsWindows) { & chmod 600 $mavenRepo }
                       $env:DOCKER_BUILDKIT = '1'
-                      & docker build --pull --no-cache --file Dockerfile.production --tag $tag --memory 4GB `
+                      & docker build --pull --no-cache --file apps/pwabuilder-google-play/Dockerfile --tag $tag --memory 4GB `
+                          --build-arg UBUNTU_IMAGE=mcr.microsoft.com/mirror/docker/library/ubuntu:24.04 `
                           --build-arg UBUNTU_MIRROR_HOST=azure.archive.ubuntu.com `
-                          --secret "id=nugetconfig,src=$nugetConfig" `
-                          --secret "id=npmrc,src=$npmrc" .
+                          --secret "id=mavenrepo,src=$mavenRepo" `
+                          apps/pwabuilder-google-play
                       if ($LASTEXITCODE -ne 0) { throw 'Docker build failed.' }
                   } finally {
                       Remove-Item -LiteralPath $secrets -Recurse -Force
@@ -177,14 +147,13 @@ extends:
                 workingDirectory: $(Build.SourcesDirectory)
                 env:
                   SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-                  NUGET_FEED_URL: $(nugetFeedUrl)
-                  NPM_REGISTRY_URL: $(npmRegistryUrl)
+                  MAVEN_FEED_URL: $(mavenFeedUrl)
                   SYSTEM_PULLREQUEST_ISFORK: $(System.PullRequest.IsFork)
                   SYSTEM_PULLREQUEST_PULLREQUESTNUMBER: $(System.PullRequest.PullRequestNumber)
                   SYSTEM_PULLREQUEST_SOURCECOMMITID: $(System.PullRequest.SourceCommitId)
                   SYSTEM_PULLREQUEST_TARGETBRANCH: $(System.PullRequest.TargetBranch)
 
-              - ${{ if or(eq(parameters.deployPreview, true), eq(variables['Build.Reason'], 'PullRequest')) }}:
+              - ${{ if or(eq(parameters.deployStaging, true), eq(variables['Build.Reason'], 'PullRequest')) }}:
                   - task: AzureCLI@2
                     name: PushImage
                     displayName: Push image and capture immutable digest
@@ -202,7 +171,7 @@ extends:
                         if ($LASTEXITCODE -ne 0 -or $subscription -ne $env:EXPECTED_SUBSCRIPTION_ID) {
                             throw 'The ARM service connection is not using the expected PWA Builder subscription.'
                         }
-                        if ($env:IMAGE_TAG -cnotmatch '^pwabuilder\.azurecr\.io/pwabuilder:(?:preview-[0-9a-f]{40}|pr-[1-9][0-9]{0,8}-[0-9a-f]{40})-[0-9]+-[0-9]+$') {
+                        if ($env:IMAGE_TAG -cnotmatch '^pwabuilder\.azurecr\.io/pwabuilder/cloudapk-prod:(?:staging-[0-9a-f]{40}|pr-[1-9][0-9]{0,8}-[0-9a-f]{40})-[0-9]+-[0-9]+$') {
                             throw 'The built image tag is missing or invalid.'
                         }
                         $dockerConfig = Join-Path $env:AGENT_TEMPDIRECTORY ("pwabuilder-acr-" + [guid]::NewGuid().ToString('N'))
@@ -216,7 +185,7 @@ extends:
                             $digestsJson = & docker image inspect --format '{{json .RepoDigests}}' $env:IMAGE_TAG
                             if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the pushed image.' }
                             $matches = @($digestsJson | ConvertFrom-Json | Where-Object {
-                                $_ -cmatch '^pwabuilder\.azurecr\.io/pwabuilder@sha256:[0-9a-f]{64}$'
+                                $_ -cmatch '^pwabuilder\.azurecr\.io/pwabuilder/cloudapk-prod@sha256:[0-9a-f]{64}$'
                             })
                             if ($matches.Count -ne 1) {
                                 throw 'Docker did not return exactly one expected immutable registry digest.'
@@ -233,9 +202,9 @@ extends:
                       EXPECTED_SUBSCRIPTION_ID: $(expectedSubscriptionId)
                       IMAGE_TAG: $(BuiltImageTag)
 
-      - ${{ if and(ne(variables['Build.Reason'], 'PullRequest'), or(eq(parameters.deployPreview, true), ne(parameters.imageDigest, 'none'))) }}:
+      - ${{ if and(ne(variables['Build.Reason'], 'PullRequest'), or(eq(parameters.deployStaging, true), ne(parameters.imageDigest, 'none'))) }}:
           - stage: Deploy
-            displayName: Deploy shared preview only
+            displayName: Deploy Google Play packager staging only
             ${{ if eq(parameters.imageDigest, 'none') }}:
               dependsOn: Build
             ${{ else }}:
@@ -246,9 +215,9 @@ extends:
               ${{ if eq(parameters.imageDigest, 'none') }}:
                 imageReference: $[ stageDependencies.Build.BuildImage.outputs['PushImage.imageReference'] ]
               ${{ else }}:
-                imageReference: pwabuilder.azurecr.io/pwabuilder@${{ parameters.imageDigest }}
+                imageReference: pwabuilder.azurecr.io/pwabuilder/cloudapk-prod@${{ parameters.imageDigest }}
             jobs:
-              - job: DeployPreview
+              - job: DeployStaging
                 timeoutInMinutes: 75
                 templateContext:
                   type: releaseJob
@@ -256,7 +225,7 @@ extends:
                 steps:
                   - checkout: none
                   - task: AzureCLI@2
-                    displayName: Pin preview image, restart, and check readiness
+                    displayName: Pin staging image, restart, and check readiness
                     inputs:
                       azureSubscription: ${{ variables.armServiceConnection }}
                       scriptType: pscore
@@ -266,66 +235,66 @@ extends:
                       useGlobalConfig: false
                       inlineScript: |
                         $ErrorActionPreference = 'Stop'
-                        if ($env:IMAGE_REFERENCE -cnotmatch '^pwabuilder\.azurecr\.io/pwabuilder@sha256:[0-9a-f]{64}$') {
+                        if ($env:IMAGE_REFERENCE -cnotmatch '^pwabuilder\.azurecr\.io/pwabuilder/cloudapk-prod@sha256:[0-9a-f]{64}$') {
                             throw 'No valid immutable image reference was supplied by this run.'
                         }
                         $subscription = & az account show --query id --output tsv --only-show-errors
                         if ($LASTEXITCODE -ne 0 -or $subscription -ne $env:EXPECTED_SUBSCRIPTION_ID) {
                             throw 'The ARM service connection is not using the expected PWA Builder subscription.'
                         }
-                        $slotId = "/subscriptions/$subscription/resourceGroups/pwabuilder-prod/providers/Microsoft.Web/sites/pwabuilder/slots/preview"
+                        $slotId = "/subscriptions/$subscription/resourceGroups/pwabuilder-prod/providers/Microsoft.Web/sites/pwabuilder-cloudapk/slots/staging"
                         $apiVersion = '2024-11-01'
                         $slotUrl = "https://management.azure.com${slotId}?api-version=$apiVersion"
                         $configUrl = "https://management.azure.com${slotId}/config/web?api-version=$apiVersion"
                         $slotJson = & az rest --method get --url $slotUrl --output json --only-show-errors
-                        if ($LASTEXITCODE -ne 0) { throw 'Could not read the existing preview slot.' }
+                        if ($LASTEXITCODE -ne 0) { throw 'Could not read the existing staging slot.' }
                         $slot = $slotJson | ConvertFrom-Json
                         if ($slot.properties.reserved -ne $true -or $slot.properties.state -ne 'Running') {
-                            throw 'Preview must already be an enabled, running Linux slot; this pipeline does not provision or start stopped slots.'
+                            throw 'Staging must already be an enabled, running Linux slot; this pipeline does not provision or start stopped slots.'
                         }
                         $hostName = [string] $slot.properties.defaultHostName
-                        if ($hostName -cnotmatch '^pwabuilder-preview(?:-[a-z0-9]+)?(?:\.[a-z0-9-]+)?\.azurewebsites\.net$') {
-                            throw 'Preview has an unexpected default hostname; review the target before deploying.'
+                        if ($hostName -cnotmatch '^pwabuilder-cloudapk-staging(?:-[a-z0-9]+)?(?:\.[a-z0-9-]+)?\.azurewebsites\.net$') {
+                            throw 'Staging has an unexpected default hostname; review the target before deploying.'
                         }
                         $configJson = & az rest --method get --url $configUrl --output json --only-show-errors
-                        if ($LASTEXITCODE -ne 0) { throw 'Could not read preview configuration.' }
+                        if ($LASTEXITCODE -ne 0) { throw 'Could not read staging configuration.' }
                         $config = $configJson | ConvertFrom-Json
                         if (-not [string]::IsNullOrWhiteSpace($config.properties.autoSwapSlotName)) {
-                            throw 'Preview has auto-swap configured. Disable it through an approved configuration change before using this pipeline.'
+                            throw 'Staging has auto-swap configured. Disable it through an approved configuration change before using this pipeline.'
                         }
                         if ($config.properties.linuxFxVersion -notlike 'DOCKER|*') {
                             throw 'Expected an existing classic Linux Docker slot; sidecar/native-runtime conversion is outside this pipeline.'
                         }
                         if ($config.properties.acrUseManagedIdentityCreds -ne $true) {
-                            throw 'Configure and verify preview managed-identity ACR pulls before deploying.'
+                            throw 'Configure and verify staging managed-identity ACR pulls before deploying.'
                         }
                         & az acr repository show --name pwabuilder --image ($env:IMAGE_REFERENCE -replace '^pwabuilder\.azurecr\.io/', '') --output none --only-show-errors
                         if ($LASTEXITCODE -ne 0) { throw 'The image digest was not found in the pwabuilder registry.' }
                         $previousLinuxFxVersion = [string] $config.properties.linuxFxVersion
                         $newLinuxFxVersion = "DOCKER|$env:IMAGE_REFERENCE"
-                        Write-Host "Previous preview image: $previousLinuxFxVersion"
+                        Write-Host "Previous staging image: $previousLinuxFxVersion"
 
                         function Set-PreviewImage([string] $linuxFxVersion) {
-                            $bodyPath = Join-Path $env:AGENT_TEMPDIRECTORY ("pwabuilder-preview-" + [guid]::NewGuid().ToString('N') + '.json')
+                            $bodyPath = Join-Path $env:AGENT_TEMPDIRECTORY ("pwabuilder-staging-" + [guid]::NewGuid().ToString('N') + '.json')
                             try {
                                 @{ properties = @{ linuxFxVersion = $linuxFxVersion } } |
                                     ConvertTo-Json -Compress | Set-Content -LiteralPath $bodyPath -Encoding utf8
                                 & az rest --method patch --url $configUrl --body "@$bodyPath" --output none --only-show-errors
-                                if ($LASTEXITCODE -ne 0) { throw 'Could not update the preview image reference.' }
+                                if ($LASTEXITCODE -ne 0) { throw 'Could not update the staging image reference.' }
                             } finally {
                                 if (Test-Path -LiteralPath $bodyPath) { Remove-Item -LiteralPath $bodyPath }
                             }
                             $configuredImage = & az rest --method get --url $configUrl --query properties.linuxFxVersion --output tsv --only-show-errors
                             if ($LASTEXITCODE -ne 0 -or $configuredImage -cne $linuxFxVersion) {
-                                throw 'Preview did not persist the requested image reference.'
+                                throw 'Staging did not persist the requested image reference.'
                             }
                             $restartUrl = "https://management.azure.com${slotId}/restart?api-version=$apiVersion&synchronous=true"
                             & az rest --method post --url $restartUrl --output none --only-show-errors
-                            if ($LASTEXITCODE -ne 0) { throw 'Preview restart failed.' }
+                            if ($LASTEXITCODE -ne 0) { throw 'Staging restart failed.' }
                         }
 
                         function Wait-Preview([int] $timeoutSeconds) {
-                            $url = "https://$hostName/"
+                            $url = "https://$hostName/ping"
                             $timer = [System.Diagnostics.Stopwatch]::StartNew()
                             while ($timer.Elapsed.TotalSeconds -lt $timeoutSeconds) {
                                 $remaining = $timeoutSeconds - $timer.Elapsed.TotalSeconds
@@ -333,17 +302,17 @@ extends:
                                 try {
                                     $response = Invoke-WebRequest -Uri $url -TimeoutSec $requestTimeout -MaximumRedirection 0 -SkipHttpErrorCheck
                                 } catch [System.Net.Http.HttpRequestException] {
-                                    Write-Host "Waiting for preview: $($_.Exception.Message)"
+                                    Write-Host "Waiting for staging: $($_.Exception.Message)"
                                     $response = $null
                                 } catch [System.Threading.Tasks.TaskCanceledException] {
-                                    Write-Host 'Waiting for preview: HTTP request timed out.'
+                                    Write-Host 'Waiting for staging: HTTP request timed out.'
                                     $response = $null
                                 }
                                 if ($null -ne $response -and $response.StatusCode -eq 200) {
-                                    Write-Host "Preview returned HTTP 200: $url"
+                                    Write-Host "Staging returned HTTP 200: $url"
                                     return $true
                                 }
-                                if ($null -ne $response) { Write-Host "Waiting for preview: HTTP $($response.StatusCode)." }
+                                if ($null -ne $response) { Write-Host "Waiting for staging: HTTP $($response.StatusCode)." }
                                 $sleepSeconds = [Math]::Min(15, [Math]::Max(0, $timeoutSeconds - $timer.Elapsed.TotalSeconds))
                                 if ($sleepSeconds -gt 0) { Start-Sleep -Seconds $sleepSeconds }
                             }
@@ -353,13 +322,13 @@ extends:
                         $deployFailure = $null
                         try {
                             Set-PreviewImage $newLinuxFxVersion
-                            if (-not (Wait-Preview 1800)) { $deployFailure = 'Preview did not return HTTP 200 within 30 minutes.' }
+                            if (-not (Wait-Preview 1800)) { $deployFailure = 'Staging did not return HTTP 200 within 30 minutes.' }
                         } catch {
                             $deployFailure = $_.Exception.Message
                         }
                         if ($null -eq $deployFailure) {
                             Write-Host "Configured image: $env:IMAGE_REFERENCE"
-                            Write-Host 'Next, verify https://preview.pwabuilder.com and the affected application flows.'
+                            Write-Host 'Next, verify the Google Play packaging flow in the staging environment.'
                             return
                         }
 
@@ -367,7 +336,7 @@ extends:
                         if ($previousLinuxFxVersion -ceq $newLinuxFxVersion) {
                             throw "$deployFailure The previous image is the same image, so there is nothing to roll back to."
                         }
-                        Write-Host "Rolling back preview to: $previousLinuxFxVersion"
+                        Write-Host "Rolling back staging to: $previousLinuxFxVersion"
                         $rolledBack = $false
                         try {
                             Set-PreviewImage $previousLinuxFxVersion
@@ -376,9 +345,9 @@ extends:
                             Write-Host "Rollback error: $($_.Exception.Message)"
                         }
                         if ($rolledBack) {
-                            throw "$deployFailure Rolled back: preview is serving the previous image again ($previousLinuxFxVersion)."
+                            throw "$deployFailure Rolled back: staging is serving the previous image again ($previousLinuxFxVersion)."
                         }
-                        throw "$deployFailure Rollback to the previous image did not return HTTP 200 either; preview needs manual attention."
+                        throw "$deployFailure Rollback to the previous image did not return HTTP 200 either; staging needs manual attention."
                     env:
                       EXPECTED_SUBSCRIPTION_ID: $(expectedSubscriptionId)
                       IMAGE_REFERENCE: $(imageReference)
@@ -388,7 +357,7 @@ extends:
       # boundary: keep fork builds disabled and secrets withheld from them in the pipeline's Triggers settings.
       - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
           - stage: DeployPrSlot
-            displayName: Deploy this pull request's preview slot only
+            displayName: Deploy this pull request's Google Play packager slot only
             dependsOn: Build
             condition: and(succeeded(), eq(variables['Build.Reason'], 'PullRequest'), eq(variables['System.PullRequest.IsFork'], 'False'), eq(variables['Build.Repository.Name'], 'pwa-builder/PWABuilder'))
             lockBehavior: sequential
@@ -411,7 +380,7 @@ extends:
                       scriptType: pscore
                       scriptLocation: scriptPath
                       scriptPath: $(Build.SourcesDirectory)/.azure-pipelines/scripts/manage-pr-slot.ps1
-                      arguments: -Operation Deploy -AppName pwabuilder
+                      arguments: -Operation Deploy -AppName pwabuilder-cloudapk
                       visibleAzLogin: false
                       addSpnToEnvironment: false
                       useGlobalConfig: false
