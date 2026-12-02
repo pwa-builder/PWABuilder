@@ -10,6 +10,7 @@ trigger:
   paths:
     include:
       - apps/pwabuilder-microsoft-store/*
+      - .azure-pipelines/microsoft-store.yml
 pr:
   autoCancel: true
   branches:
@@ -19,6 +20,7 @@ pr:
     include:
       - apps/pwabuilder-microsoft-store/*
       - .azure-pipelines/scripts/*
+      - .azure-pipelines/microsoft-store.yml
 
 parameters:
   - name: deployStaging
