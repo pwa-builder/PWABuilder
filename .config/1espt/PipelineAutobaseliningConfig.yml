@@ -28,3 +28,12 @@ pipelines:
           lastModifiedDate: 2026-12-01
         armory:
           lastModifiedDate: 2026-12-01
+  206850:
+    retail:
+      source:
+        eslint:
+          lastModifiedDate: 2026-12-02
+        psscriptanalyzer:
+          lastModifiedDate: 2026-12-02
+        armory:
+          lastModifiedDate: 2026-12-02
