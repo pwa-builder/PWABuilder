@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { shouldRetryThroughProxy } from '../utils/shouldRetryThroughProxy.ts';
+import { shouldRetryThroughProxy } from '../utils/should-retry-through-proxy.ts';
 
 // Real Bubblewrap failure messages that PWABuilder can recover from by retrying through its proxy.
 const recoverable = [

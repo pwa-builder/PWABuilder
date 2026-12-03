@@ -14,7 +14,7 @@ import { PackageCreationProgress } from "../models/packageCreationProgress.js";
 import EventEmitter from "events";
 import { errorToString } from "../utils/errorToString.js";
 import { detectCloudflare } from "../utils/cloudflare-detection.js";
-import { shouldRetryThroughProxy } from "../utils/shouldRetryThroughProxy.js";
+import { shouldRetryThroughProxy } from "../utils/should-retry-through-proxy.js";
 
 /**
  * Generates an app package ready for upload to Google Play.
