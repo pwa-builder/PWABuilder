@@ -83,13 +83,16 @@ export function describeStoreError(err: any, selectedStore: string | undefined, 
     }
 
     // Any other error. It may or may not carry an HTTP response; read it defensively so reporting the
-    // error never throws.
+    // error never throws. The iOS and Windows publish services attach the backend's explanation to the
+    // response as stack_trace, so surface it: it is the actual reason, not just a status code.
     const response = err && err.response;
     if (response) {
+        const detail = typeof response.stack_trace === "string" ? response.stack_trace.trim() : "";
+        const shortDetail = detail.length > 400 ? `${detail.slice(0, 400)}...` : detail;
         return {
             title: response.statusText || "Error generating package",
-            quickDesc: `Status code: ${response.status}.`,
-            stackTrace: base + (err && err.stack ? err.stack : ""),
+            quickDesc: `Status code: ${response.status}.${shortDetail ? ` ${shortDetail}` : ""}`,
+            stackTrace: base + (detail || (err && err.stack ? err.stack : "")),
             hyperlinkText: null,
             hyperlinkUrl: null,
         };

@@ -47,3 +47,19 @@ test("a response-bearing error reports its status without reading missing fields
     assert.equal(d.title, "Bad Gateway");
     assert.match(d.quickDesc, /502/);
 });
+
+test("an iOS backend explanation on the response is surfaced, not just the status code", () => {
+    // generateIOSPackage attaches the backend body to response.stack_trace; it is the real reason.
+    const d = describeStoreError({ response: { status: 400, statusText: "Bad Request", stack_trace: "Your bundle id is already taken" } }, "iOS", URL);
+    assert.match(d.quickDesc, /400/);
+    assert.match(d.quickDesc, /bundle id is already taken/);
+    assert.match(d.stackTrace, /bundle id is already taken/);
+});
+
+test("a very long backend explanation is capped in the toast but kept in full in the copy trace", () => {
+    const long = "x".repeat(900);
+    const d = describeStoreError({ response: { status: 400, statusText: "Bad Request", stack_trace: long } }, "iOS", URL);
+    assert.ok(d.quickDesc.length < 500);
+    assert.match(d.quickDesc, /\.\.\.$/);
+    assert.ok(d.stackTrace.includes(long));
+});
