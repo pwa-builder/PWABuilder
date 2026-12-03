@@ -14,6 +14,7 @@ import { PackageCreationProgress } from "../models/packageCreationProgress.js";
 import EventEmitter from "events";
 import { errorToString } from "../utils/errorToString.js";
 import { detectCloudflare } from "../utils/cloudflare-detection.js";
+import { shouldRetryThroughProxy } from "../utils/shouldRetryThroughProxy.js";
 
 /**
  * Generates an app package ready for upload to Google Play.
@@ -141,17 +142,9 @@ export class PackageCreator {
             // Is it a 403 Forbidden, a timeout, a wrong content-type error, or an unrecognized image MIME type?
             // If so, try using our PWABuilder image proxy, which can get around some of these issues.
             this.dispatchProgressEvent("Unable to generate app package due to error. Checking if error is 403 Forbidden, timeout, wrong content-type, or invalid image MIME error. " + errorMessage, "warn");
-            const is403Error =
-                (error as any)?.status === 403 ||
-                (error as any)?.response?.status === 403 ||
-                errorMessage.includes('403') ||
-                errorMessage.includes('ECONNREFUSED') ||
-                errorMessage.includes('ENOTFOUND');
-            const isTimeout = errorMessage.includes('ETIMEDOUT') || errorMessage.includes('ESOCKETTIMEDOUT');
-            const isWrongContentType = errorMessage.includes('with invalid Content-Type'); // Some AI app generation sites will put your web app to sleep while not in use. Then PWAbuilder access an image, and the site serves HTML loading screen instead of image, resulting in invalid Content-Type. In that case, we'll use our image proxy to see if we can access it. See https://github.com/pwa-builder/PWABuilder/issues/5937
-            const isRunDotAppManifestError = options.pwaUrl.indexOf("run.app/") && errorMessage.includes("Unexpected token"); // Sites on run.app spin up when you access them, rendering a loading screen. This is problematic when fetching resources like web manifest, which expects JSON, not HTML. See https://github.com/pwa-builder/PWABuilder/issues/5380
-            const isInvalidImageMime = errorMessage.includes('Could not find MIME for Buffer'); // Images that are missing or corrupt (e.g. HTML served where a PNG is expected) cause Bubblewrap to fail. Retry using our image proxy, which validates images and can provide a clearer error. See https://github.com/pwa-builder/PWABuilder/issues/6127
-            if (is403Error || isTimeout || isRunDotAppManifestError || isWrongContentType || isInvalidImageMime) {
+            const statusIs403 = (error as any)?.status === 403 || (error as any)?.response?.status === 403;
+            const isInvalidImageMime = errorMessage.includes('Could not find MIME for Buffer'); // Decides the user message below; the retry decision itself lives in shouldRetryThroughProxy.
+            if (shouldRetryThroughProxy(errorMessage, statusIs403)) {
                 const optionsWithSafeUrl = this.getAndroidOptionsWithProxiedUrls(options);
                 // See if it's Cloudflare. Check the Server response header for "cloudflare".
                 const isCloudflare = await detectCloudflare(options.iconUrl);
