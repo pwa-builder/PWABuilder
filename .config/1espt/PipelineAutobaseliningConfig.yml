@@ -32,8 +32,8 @@ pipelines:
     retail:
       source:
         eslint:
-          lastModifiedDate: 2026-12-06
+          lastModifiedDate: 2026-12-07
         psscriptanalyzer:
-          lastModifiedDate: 2026-12-06
+          lastModifiedDate: 2026-12-07
         armory:
-          lastModifiedDate: 2026-12-06
+          lastModifiedDate: 2026-12-07
