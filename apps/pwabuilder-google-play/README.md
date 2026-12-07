@@ -4,6 +4,12 @@ This is PWABuilder's Google Play platform that generates a Google Play-ready app
 
 We utilize [Google's Bubblewrap](https://github.com/googlechromelabs/bubblewrap) to generate and sign an Android app package.
 
+Manifest and packaging colors (including OKLCH, Lab, and `color()` syntax) are
+converted with Color.js to sRGB before reaching Bubblewrap's legacy color parser.
+Colors outside sRGB are gamut-mapped; alpha is retained and omitted optional
+colors keep Bubblewrap's defaults. Invalid or context-dependent values such as
+`var(--brand)` and `currentColor` still fail rather than silently changing colors.
+
 This tool generates a zip file containing both an `.apk` file (for testing) and an `.aab` file (for submission to Google Play Store).
 
 The minimum Android SDK defaults to API level 24 (Android 7.0), including for Meta Quest packages, to meet [Google Play automatic protection requirements](https://support.google.com/googleplay/android-developer/answer/10183279). API callers can explicitly supply `minSdkVersion`; values below 24 are not compatible with automatic protection.
@@ -59,6 +65,11 @@ CVE-2026-102276, CVE-2026-102278, and GHSA-q2hr-2g5m-vwhr. This version is
 available in the container build's configured npm mirror; 5.0.13 is not.
 The production tree also includes patched `node-forge`, `minimatch`, `qs`,
 `follow-redirects`, and MSAL Node (through `@azure/identity`).
+Azure Monitor's HTTP instrumentation is overridden to 0.222.0 to redact signed
+URL credentials on incoming request spans (GHSA-3v2p-hm54-8qcq). The privacy
+regression test exercises the instrumentation resolved by Azure Monitor without
+exporting telemetry to an external service. Remove the override only when Azure
+Monitor's dependency range excludes vulnerable versions.
 Keep the lockfile committed: the container installs it with `npm ci` and retains
 these transitive dependencies after pruning development packages.
 The image installs Node.js 24.22.3 and upgrades Ubuntu packages during the build

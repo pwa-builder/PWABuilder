@@ -1,0 +1,79 @@
+# Deletes the pr-<number> deployment slots of closed pull requests. Pull request closure cannot trigger an
+# Azure Pipelines run, so this pipeline runs hourly. A slot is deleted only when GitHub definitively reports
+# its pull request as closed; any other answer (open, rate limited, unreachable) keeps the slot.
+# Create it in Azure DevOps from this file (Pipelines > New pipeline > GitHub > Existing Azure Pipelines YAML file).
+name: pwabuilder-pr-slot-cleanup-$(Date:yyyyMMdd).$(Rev:r)
+
+trigger: none
+pr: none
+
+schedules:
+  - cron: '17 * * * *'
+    displayName: Hourly cleanup of closed pull request slots
+    branches:
+      include:
+        - main
+    always: true
+
+parameters:
+  - name: dryRun
+    displayName: Only report which slots would be deleted (nothing is deleted)
+    type: boolean
+    default: false
+
+variables:
+  - name: armServiceConnection
+    value: Arm-PWA-Builder-Deploy
+  - name: expectedSubscriptionId
+    value: fd642677-2fa9-4d8a-8b25-788656871b24
+
+resources:
+  repositories:
+    - repository: 1esPipelines
+      type: git
+      name: 1ESPipelineTemplates/1ESPipelineTemplates
+      ref: refs/tags/release
+
+extends:
+  template: v1/1ES.Official.PipelineTemplate.yml@1esPipelines
+  parameters:
+    settings:
+      networkIsolationPolicy: Permissive
+    pool:
+      name: Azure-Pipelines-1ESPT-ExDShared
+      image: ubuntu-latest
+      os: linux
+    sdl:
+      sourceAnalysisPool:
+        name: Azure-Pipelines-1ESPT-ExDShared
+        image: windows-latest
+        os: windows
+    stages:
+      - stage: Cleanup
+        displayName: Delete slots of closed pull requests
+        lockBehavior: sequential
+        jobs:
+          - job: DeleteClosedPrSlots
+            timeoutInMinutes: 30
+            steps:
+              - checkout: self
+                clean: true
+                persistCredentials: false
+                fetchDepth: 1
+                fetchTags: false
+              - task: AzureCLI@2
+                displayName: Delete slots of closed pull requests
+                inputs:
+                  azureSubscription: ${{ variables.armServiceConnection }}
+                  scriptType: pscore
+                  scriptLocation: scriptPath
+                  scriptPath: $(Build.SourcesDirectory)/.azure-pipelines/scripts/manage-pr-slot.ps1
+                  ${{ if eq(parameters.dryRun, true) }}:
+                    arguments: -Operation Cleanup -DryRun
+                  ${{ else }}:
+                    arguments: -Operation Cleanup
+                  visibleAzLogin: false
+                  addSpnToEnvironment: false
+                  useGlobalConfig: false
+                env:
+                  EXPECTED_SUBSCRIPTION_ID: $(expectedSubscriptionId)
