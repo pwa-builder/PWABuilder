@@ -100,6 +100,9 @@ the installer against Microsoft's published SHA-512 checksum.
 The web image uses .NET runtime 10.0.15 and Node.js 26.13.1; the Android image
 uses Node.js 24.22.3. Linux final images upgrade OS packages during the build.
 Keep these pins serviced when new security releases are published.
+The web frontend pins Workbox's build-time `brace-expansion` dependency to patched
+5.0.12 because the deployment package mirror does not provide 5.1.2. Verify that a
+replacement tarball is available from the configured mirror before updating this pin.
 After a runtime update, verify versions and vulnerability scan results in the
 built images, test the staging slots, and promote the verified image references through
 the normal deployment process. A source change or rebuild alone does not
