@@ -41,6 +41,34 @@ its digest before closing alerts. Retain the previous known-good image for
 rollback. If a kernel finding belongs to the container host rather than the
 image, the hosting platform must also be serviced.
 
+### Deployment packaging smoke check
+
+Staging deployments in Azure Pipelines and GitHub Actions must generate a real
+Nimbus package after the home page becomes ready. The shared check calls
+`/Msix/GenerateZip` without supplying a manifest, exercising outbound manifest
+discovery, icon downloads, image generation, and packaging. It requires a store
+bundle and sideload package with their manifests and generated PNG images;
+HTTP 200 from the home page alone is not sufficient.
+
+Run the same check after a manual promotion or networking change, from the repository root:
+
+```powershell
+& .\.azure-pipelines\scripts\test-windows-packaging.ps1 -Url https://pwabuilder-windows-docker.azurewebsites.net/
+```
+
+The check generates a sample package (including normal packaging telemetry), deletes
+the downloaded response, and fails on timeout, non-200 responses, or invalid package
+contents. Azure Pipelines attempts image rollback on failure and checks packaging
+again after rollback. A networking failure can affect both images and require
+operational intervention; this check does not repair Azure networking or replace
+the public-network guard.
+
+Test the smoke gate without Azure access:
+
+```powershell
+& .\.azure-pipelines\scripts\tests\test-windows-packaging.ps1
+```
+
 ### Store publication tracking
 
 The packaging service runs `StorePwaService` five minutes after startup and every 24 hours thereafter. It pages through the SFEdge PWA catalog in the US market, fetches each product's details, and matches the identity name in each `PackageFamilyNames` entry to stored `packageId` values. All SFEdge requests use `User-Agent: StoreWeb PWABuilder`.
