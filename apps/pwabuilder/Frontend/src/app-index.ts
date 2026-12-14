@@ -11,6 +11,7 @@ import './script/components/toast-alert';
 import { ToastEvent, SHOW_TOAST_EVENT_NAME } from './script/models/toast-event';
 import { recordPageView, storeQueryParam } from './script/utils/analytics';
 import { appIndexStyles } from './app-index.styles';
+import { recordVisit } from './script/utils/usage-analytics';
 
 @customElement('app-index')
 export class AppIndex extends LitElement {
@@ -32,6 +33,7 @@ export class AppIndex extends LitElement {
         storeQueryParam('ref');
 
         window.addEventListener('vaadin-router-location-changed', ev => {
+            void recordVisit();
             window.scrollTo({ top: 0, behavior: 'smooth' });
 
             recordPageView(
@@ -43,17 +45,26 @@ export class AppIndex extends LitElement {
 
     connectedCallback() {
         super.connectedCallback();
+        void recordVisit();
+        document.addEventListener('visibilitychange', this.recordVisibleVisit);
         window.addEventListener('DOMContentLoaded', this.handlePageChange);
         window.addEventListener('popstate', this.handlePageChange);
         window.addEventListener(SHOW_TOAST_EVENT_NAME, this.handleShowToast);
     }
 
     disconnectedCallback() {
+        document.removeEventListener('visibilitychange', this.recordVisibleVisit);
         window.removeEventListener('DOMContentLoaded', this.handlePageChange);
         window.removeEventListener('popstate', this.handlePageChange);
         window.removeEventListener(SHOW_TOAST_EVENT_NAME, this.handleShowToast);
         super.disconnectedCallback();
     }
+
+    private readonly recordVisibleVisit = (): void => {
+        if (document.visibilityState === 'visible') {
+            void recordVisit();
+        }
+    };
 
     // Adds a toast to the stack when a "show-toast" event is dispatched.
     private handleShowToast = (event: WindowEventMap[typeof SHOW_TOAST_EVENT_NAME]) => {

@@ -19,3 +19,69 @@ MSAL renews tokens silently when permitted by Microsoft Entra session and MFA po
 Expired or revoked sessions can still require interactive sign-in. Use **Sign out** on
 shared devices to clear the cached sign-in and end the Microsoft session. Clearing site
 data or using a separate browser profile also prevents reuse of the cached sign-in.
+
+## Admin usage statistics
+
+The authenticated `/admin` page includes distinct anonymous-browser counts for visits
+and successful package generation for iOS, Google Play, and Microsoft Store. Select
+UTC today, the last 7 or 30 days (including today), or the trailing 12 or 24 calendar
+months. A browser counts once per metric per window, not once per visit or package.
+These are not signed-in accounts, downloads, or confirmed store publications.
+Microsoft Store developer/test packages and Meta Quest packages are excluded.
+
+The public SPA creates a random UUID in first-party `localStorage` and sends it in
+`x-pwabuilder-visitor-id`. Visits are sent at most once per UTC day after a successful
+response; successful packaging is recorded by the backend, including queued Google
+Play jobs without browser polling. Cosmos stores only a SHA-256-derived identifier,
+metric, latest active UTC date, and TTL, plus per-metric coverage markers. It does
+not store submitted URLs, names, email addresses, IP addresses, or fingerprints in
+these usage records. The identifier is pseudonymous, not an authenticated identity.
+Clearing browser data or switching browsers/devices increases counts; blocked
+storage, scripts, missing identifiers, and telemetry failures can undercount.
+
+### Cosmos deployment
+
+Provision a **dedicated** shared container (default `usage`) with partition key
+`/id`. Enable item TTL with container default TTL `-1`; activity items expire
+after 800 days and coverage markers never expire. Retain the normal indexing
+policy covering `type`, `metric`, and `lastDay` for the aggregate queries.
+Do not reuse the short-retention analyses container.
+
+Configure all three services to use the **same account, database, and usage
+container**, keeping staging and production separate:
+
+- Main web app: `AppSettings__AzureCosmosAccountEndpoint`,
+  `AppSettings__AzureCosmosDatabaseName`, `AppSettings__AzureCosmosUsageContainerName`,
+  and `AppSettings__AzureManagedIdentityApplicationId`. Existing Cosmos settings
+  still apply; local development uses in-memory counters.
+- Microsoft Store: `AppSettings__UsageCosmosEndpoint`,
+  `AppSettings__UsageCosmosDatabaseName`, `AppSettings__CosmosDbUsageContainerName`,
+  and its existing `AppSettings__AzureManagedIdentityApplicationId`. The optional usage
+  account/database override existing Cosmos defaults without redirecting package
+  storage.
+- Google Play: `USAGE_COSMOS_ENDPOINT`, `USAGE_COSMOS_DATABASE`,
+  `USAGE_COSMOS_CONTAINER` (default `usage`), and the existing
+  `AZURE_MANAGED_IDENTITY_APPLICATION_ID` (`AZURE_CLIENT_ID` is also accepted).
+
+Grant each service managed identity Cosmos data-plane create/read/patch rights on
+the usage container; the main web identity also needs cross-partition query rights.
+The Cosmos DB Built-in Data Contributor role scoped to the container provides these
+operations. No service creates the database/container or changes its TTL/indexing.
+Deploy the frontend and all packaging services together, then verify each metric
+with a real successful package and an authorized `/api/admin/statistics` request.
+The C# writer is shared from the Microsoft Store app's `Common` directory so its
+app-local Docker context and the main app's repository-root context both build.
+
+Collection coverage begins at each metric's first recorded event. No historical
+unique-user backfill is possible from existing diagnostics or package telemetry.
+A metric with no coverage marker is **unavailable**, not zero; a started metric
+with no activity in a window is zero. Windows touching or preceding the first
+collection day are marked incomplete. Writes are best effort with bounded I/O
+timeouts so analytics failures do not fail package generation; investigate the
+sanitized usage warnings for gaps. Missing coverage remains visible until a
+successful write, but later write outages cannot be reconstructed automatically.
+
+`GET /api/admin/statistics` uses the existing Entra admin policy, returns aggregate
+counts only, caches snapshots server-side for five minutes, and sends `no-store`.
+Read errors return 503 rather than fabricated zeroes. The statistics panel can be
+retried independently of existing diagnostics.

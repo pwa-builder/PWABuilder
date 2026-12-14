@@ -31,6 +31,7 @@ interface Options {
   realMsal?: boolean;
   paging?: boolean;
   emptyFirstPage?: boolean;
+  statisticsStatus?: number;
 }
 
 async function mockBoundary(page: Page, options: Options = {}): Promise<string[]> {
@@ -75,6 +76,18 @@ async function mockBoundary(page: Page, options: Options = {}): Promise<string[]
       let data: unknown = url.pathname.includes('/analyses/') ? analysis
         : url.pathname.includes('/package-jobs/') ? packageData
           : { analyses: [analysis], packages: [packageData] };
+      if (url.pathname === '/api/admin/statistics') {
+        data = {
+          generatedAt: '2026-12-14T12:00:00Z',
+          collectionStarted: { visit: '2026-11-01', ios: '2026-12-14', googlePlay: null, microsoftStore: '2026-11-01' },
+          periods: ['day', 'week', 'month', '12months', '24months'].map((id, index) => ({
+            id, startDay: index === 0 ? '2026-12-14' : '2024-12-15', endDay: '2026-12-15',
+            counts: { visit: 100 + index, ios: 0, googlePlay: null, microsoftStore: 10 + index },
+          })),
+        };
+        await route.fulfill({ status: options.statisticsStatus || options.apiStatus || 200, json: data });
+        return;
+      }
       if (options.paging && url.pathname === '/api/admin') {
         const a = url.searchParams.get('analysisCursor') === 'analysis-next' ? 2 : 1;
         const p = url.searchParams.get('packageCursor') === 'package-next' ? 2 : 1;
@@ -100,6 +113,31 @@ async function mockBoundary(page: Page, options: Options = {}): Promise<string[]
 
   return calls;
 }
+
+test('usage ranges distinguish zero, unavailable and incomplete history', async ({ page }) => {
+  await mockBoundary(page);
+  await page.goto('/admin');
+  const statistics = page.getByRole('region', { name: 'Usage statistics' });
+  await expect(statistics.getByRole('row', { name: /Visitors/ })).toContainText('100');
+  await expect(statistics.getByRole('row', { name: /iOS/ })).toContainText('0');
+  await expect(statistics.getByRole('row', { name: /Google Play/ })).toContainText('Not available');
+  for (const [id, count] of [['week', '101'], ['month', '102'], ['12months', '103'], ['24months', '104']]) {
+    await statistics.getByLabel('Time range').selectOption(id);
+    await expect(statistics.getByRole('row', { name: /Visitors/ })).toContainText(count);
+    await expect(statistics.getByRole('row', { name: /Visitors/ })).toContainText('Incomplete history');
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(statistics).toHaveCount(0);
+});
+
+test('statistics failure does not hide working support diagnostics', async ({ page }) => {
+  await mockBoundary(page, { statisticsStatus: 503 });
+  await page.goto('/admin');
+  await expect(page.getByRole('region', { name: 'Usage statistics' })).toContainText('Usage statistics are unavailable');
+  await expect(page.getByRole('region', { name: 'Recent analysis failures' })).toBeVisible();
+});
 
 test('independent dashboard paging preserves the other section and keeps cursors only in memory', async ({ page }) => {
   const calls = await mockBoundary(page, { paging: true });

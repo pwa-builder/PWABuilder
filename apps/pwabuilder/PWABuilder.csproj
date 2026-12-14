@@ -27,6 +27,7 @@
   </ItemGroup>
   <ItemGroup>
     <Folder Include="wwwroot\" />
+    <Compile Include="..\pwabuilder-microsoft-store\Common\UsageAnalytics.cs" Link="Common\UsageAnalytics.cs" />
   </ItemGroup>
   <Target Name="EnsureWebRootExists" BeforeTargets="Build">
     <Message Importance="high" Text="Ensuring wwwroot folder exists" />
