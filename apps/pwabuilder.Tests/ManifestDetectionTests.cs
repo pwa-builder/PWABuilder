@@ -89,6 +89,32 @@ public sealed class ManifestDetectionTests
         Assert.DoesNotContain("secret-marker", body);
     }
 
+    /// <summary>A truncated upstream body can still be recovered through browser discovery and fetching.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Browser_recovers_from_upstream_body_read_failure(bool htmlReadFails)
+    {
+        await using var fixture = await Fixture.CreateAsync("""{"name":"Recovered"}""",
+            browserManifestUrl: "https://example.com/app/manifest.json", browserManifest: """{"name":"Recovered"}""",
+            failHtmlRead: htmlReadFails, failManifestRead: !htmlReadFails);
+        var response = await fixture.FindAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Recovered", (await ReadJsonAsync(response)).GetProperty("manifest").GetProperty("name").GetString());
+    }
+
+    /// <summary>Unrecoverable upstream stream errors are safe gateway failures, not internal server errors.</summary>
+    [Fact]
+    public async Task Upstream_body_read_failure_returns_bad_gateway()
+    {
+        await using var fixture = await Fixture.CreateAsync("{}", failManifestRead: true);
+        var response = await fixture.FindAsync();
+
+        await AssertProblemAsync(response, HttpStatusCode.BadGateway);
+        Assert.DoesNotContain("secret-marker", await response.Content.ReadAsStringAsync());
+    }
+
     /// <summary>The limit includes the response envelope and URL; exactly 2 MiB is allowed.</summary>
     [Theory]
     [InlineData(0, HttpStatusCode.OK)]
@@ -251,6 +277,22 @@ public sealed class ManifestDetectionTests
             detector.DetectRawAsync(new Uri("https://example.com"), NullLogger.Instance, cancellation.Token));
     }
 
+    /// <summary>A request cancelled during DOM inspection must not become a missing-manifest error.</summary>
+    [Fact]
+    public async Task Cancellation_during_browser_dom_inspection_is_preserved()
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var http = new FakeHttpFactory(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<html></html>", Encoding.UTF8, "text/html")
+        });
+        var cache = new WebStringCache(new InMemoryRedisCache(), http, NullLogger<WebStringCache>.Instance);
+        var detector = new ManifestDetector(cache, new FakePuppeteer(null, null, onEvaluate: cancellation.Cancel));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            detector.DetectRawAsync(new Uri("https://example.com"), NullLogger.Instance, cancellation.Token));
+    }
+
     /// <summary>The legacy contract and its inline image sanitization remain unchanged.</summary>
     [Fact]
     public async Task Legacy_endpoint_still_sanitizes_and_returns_its_original_shape()
@@ -299,7 +341,8 @@ public sealed class ManifestDetectionTests
         public static async Task<Fixture> CreateAsync(string manifest, string html = "<link rel=\"manifest\" href=\"manifest.json\">",
             HttpStatusCode manifestStatus = HttpStatusCode.OK, HttpStatusCode htmlStatus = HttpStatusCode.OK,
             string? browserManifestUrl = null, string? browserManifest = null, bool cacheManifest = false,
-            long? declaredManifestLength = null, Exception? fetchError = null)
+            long? declaredManifestLength = null, Exception? fetchError = null,
+            bool failHtmlRead = false, bool failManifestRead = false)
         {
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseTestServer();
@@ -315,8 +358,8 @@ public sealed class ManifestDetectionTests
                     throw fetchError;
                 }
                 return uri.AbsolutePath.EndsWith("manifest.json", StringComparison.Ordinal)
-                    ? Response(manifest, "application/manifest+json", manifestStatus, declaredManifestLength)
-                    : Response(html, "text/html", htmlStatus);
+                    ? Response(manifest, "application/manifest+json", manifestStatus, declaredManifestLength, failManifestRead)
+                    : Response(html, "text/html", htmlStatus, failRead: failHtmlRead);
             }));
             var app = builder.Build();
             app.MapControllers();
@@ -341,9 +384,9 @@ public sealed class ManifestDetectionTests
         }
 
         /// <summary>Returns a streaming response, avoiding dependence on Content-Length.</summary>
-        private static HttpResponseMessage Response(string text, string type, HttpStatusCode status, long? declaredLength = null)
+        private static HttpResponseMessage Response(string text, string type, HttpStatusCode status, long? declaredLength = null, bool failRead = false)
         {
-            var content = new StreamContent(new NonSeekableStream(Encoding.UTF8.GetBytes(text)));
+            var content = new StreamContent(failRead ? new FailingReadStream() : new NonSeekableStream(Encoding.UTF8.GetBytes(text)));
             content.Headers.ContentType = new MediaTypeHeaderValue(type);
             content.Headers.ContentLength = declaredLength;
             return new HttpResponseMessage(status) { Content = content };
@@ -355,6 +398,17 @@ public sealed class ManifestDetectionTests
     {
         /// <inheritdoc/>
         public override bool CanSeek => false;
+    }
+
+    /// <summary>Simulates a connection that ends while reading a successful upstream response body.</summary>
+    private sealed class FailingReadStream : MemoryStream
+    {
+        /// <inheritdoc/>
+        public override bool CanSeek => false;
+
+        /// <inheritdoc/>
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            throw new HttpIOException(HttpRequestError.ResponseEnded, "secret-marker");
     }
 
     /// <summary>Replaces outbound HTTP without replacing cache or detector behavior.</summary>
@@ -372,7 +426,7 @@ public sealed class ManifestDetectionTests
     }
 
     /// <summary>Replaces the external browser process with a deterministic page.</summary>
-    private sealed class FakePuppeteer(string? manifestUrl, string? manifest, Action? onNavigate = null) : IPuppeteerService
+    private sealed class FakePuppeteer(string? manifestUrl, string? manifest, Action? onNavigate = null, Action? onEvaluate = null) : IPuppeteerService
     {
         /// <inheritdoc/>
         public Task<IPage> NavigateAsync(Uri url)
@@ -382,6 +436,7 @@ public sealed class ManifestDetectionTests
             var proxy = (FakePage)(object)page;
             proxy.ManifestUrl = manifestUrl;
             proxy.Manifest = manifest;
+            proxy.OnEvaluate = onEvaluate;
             return Task.FromResult(page);
         }
 
@@ -404,20 +459,30 @@ public sealed class ManifestDetectionTests
         /// <summary>The original browser-fetched manifest text.</summary>
         public string? Manifest { get; set; }
 
+        /// <summary>An optional callback for interrupting external browser IO.</summary>
+        public Action? OnEvaluate { get; set; }
+
         /// <inheritdoc/>
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => targetMethod?.Name switch
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            "Dispose" => null,
-            "EvaluateExpressionAsync" when targetMethod.ReturnType == typeof(Task<string[]>) =>
-                Task.FromResult(ManifestUrl is null ? Array.Empty<string>() : new[] { ManifestUrl }),
-            "EvaluateExpressionAsync" => Task.FromResult("<head></head>"),
-            "EvaluateFunctionAsync" => Task.FromResult(JsonSerializer.SerializeToElement(new
+            if (targetMethod?.Name.StartsWith("Evaluate", StringComparison.Ordinal) is true)
             {
-                status = 200,
-                text = Manifest,
-                tooLarge = Manifest is not null && Encoding.UTF8.GetByteCount(Manifest) > 2_097_152
-            })),
-            _ => throw new NotSupportedException(targetMethod?.Name)
-        };
+                OnEvaluate?.Invoke();
+            }
+            return targetMethod?.Name switch
+            {
+                "Dispose" => null,
+                "EvaluateExpressionAsync" when targetMethod.ReturnType == typeof(Task<string[]>) =>
+                    Task.FromResult(ManifestUrl is null ? Array.Empty<string>() : new[] { ManifestUrl }),
+                "EvaluateExpressionAsync" => Task.FromResult("<head></head>"),
+                "EvaluateFunctionAsync" => Task.FromResult(JsonSerializer.SerializeToElement(new
+                {
+                    status = 200,
+                    text = Manifest,
+                    tooLarge = Manifest is not null && Encoding.UTF8.GetByteCount(Manifest) > 2_097_152
+                })),
+                _ => throw new NotSupportedException(targetMethod?.Name)
+            };
+        }
     }
 }

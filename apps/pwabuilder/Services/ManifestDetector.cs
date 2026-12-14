@@ -51,6 +51,7 @@ public class ManifestDetector
             using var page = await puppeteer.NavigateAsync(appUrl);
             cancelToken.ThrowIfCancellationRequested();
             var manifestUrl = await TryGetManifestUrlFromPuppeteer(page, appUrl, logger, cancelToken, throwOnError: true);
+            cancelToken.ThrowIfCancellationRequested();
             if (manifestUrl is null)
             {
                 throw failure ?? new ManifestDetectionException(StatusCodes.Status404NotFound, "No web app manifest link was found in the website HTML or browser-rendered page.");
@@ -147,7 +148,7 @@ public class ManifestDetector
             throw new ManifestDetectionException(isManifest ? StatusCodes.Status413PayloadTooLarge : StatusCodes.Status502BadGateway,
                 isManifest ? "The original manifest exceeds the 2 MB result limit." : "The website HTML exceeds the 2 MB fetch limit.", error);
         }
-        catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException)
         {
             var status = error is HttpRequestException { StatusCode: { } httpStatus } ? $" (HTTP {(int)httpStatus})" : "";
             throw new ManifestDetectionException(StatusCodes.Status502BadGateway,
