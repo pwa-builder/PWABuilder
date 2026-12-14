@@ -1,6 +1,7 @@
 using PuppeteerSharp;
 using PWABuilder.Common;
 using PWABuilder.Models;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -8,6 +9,9 @@ namespace PWABuilder.Services;
 
 public class ManifestDetector
 {
+    /// <summary>The maximum original manifest and serialized discovery result size, in bytes.</summary>
+    public const int MaxResultSizeInBytes = 2 * 1024 * 1024;
+
     private readonly WebStringCache webStringCache;
     private readonly IPuppeteerService puppeteer;
 
@@ -15,6 +19,179 @@ public class ManifestDetector
     {
         this.webStringCache = webStringCache;
         this.puppeteer = puppeteer;
+    }
+
+    /// <summary>Finds the original manifest without the sanitization used for analysis and packaging.</summary>
+    /// <param name="appUrl">The public HTTPS website to inspect.</param>
+    /// <param name="logger">The logger for discovery diagnostics.</param>
+    /// <param name="cancelToken">The request cancellation token.</param>
+    /// <returns>The original manifest object and its original absolute URL.</returns>
+    /// <exception cref="ManifestDetectionException">Discovery failed, with safe details for the public API.</exception>
+    public async Task<ManifestDetection> DetectRawAsync(Uri appUrl, ILogger logger, CancellationToken cancelToken)
+    {
+        cancelToken.ThrowIfCancellationRequested();
+        ManifestDetectionException? failure = null;
+        try
+        {
+            var html = await FetchRawResourceAsync(appUrl, isManifest: false, logger, cancelToken);
+            var manifestUrl = TryFindWebManifestLinkInHtml(html, appUrl, logger);
+            if (manifestUrl is not null && manifestUrl.Scheme is not "data")
+            {
+                return await FetchRawManifestAsync(manifestUrl, logger, cancelToken);
+            }
+        }
+        catch (ManifestDetectionException error) when (error.StatusCode is StatusCodes.Status502BadGateway)
+        {
+            logger.LogWarning(error, "Direct manifest discovery failed; trying browser discovery.");
+            failure = error;
+        }
+
+        try
+        {
+            using var page = await puppeteer.NavigateAsync(appUrl);
+            cancelToken.ThrowIfCancellationRequested();
+            var manifestUrl = await TryGetManifestUrlFromPuppeteer(page, appUrl, logger, cancelToken, throwOnError: true);
+            if (manifestUrl is null)
+            {
+                throw failure ?? new ManifestDetectionException(StatusCodes.Status404NotFound, "No web app manifest link was found in the website HTML or browser-rendered page.");
+            }
+
+            ValidateRawManifestUrl(manifestUrl);
+            if (Encoding.UTF8.GetByteCount(manifestUrl.AbsoluteUri) > MaxResultSizeInBytes)
+            {
+                throw new ManifestDetectionException(StatusCodes.Status413PayloadTooLarge, "The manifest URL exceeds the 2 MB result limit.");
+            }
+            if (manifestUrl.Scheme is not "data")
+            {
+                try
+                {
+                    return await FetchRawManifestAsync(manifestUrl, logger, cancelToken);
+                }
+                catch (ManifestDetectionException error) when (error.StatusCode is StatusCodes.Status502BadGateway)
+                {
+                    logger.LogWarning(error, "Direct manifest fetch failed; trying browser fetch.");
+                }
+            }
+
+            // Read a bounded stream in the browser, passing the URL as an argument rather than interpolating JavaScript.
+            var result = await page.EvaluateFunctionAsync<JsonElement>("""
+                async (url, maxBytes) => {
+                    const response = await fetch(url);
+                    if (!response.ok) return { status: response.status };
+                    const reader = response.body.getReader();
+                    const decoder = new TextDecoder();
+                    let size = 0;
+                    let text = '';
+                    try {
+                        while (true) {
+                            const { value, done } = await reader.read();
+                            if (done) break;
+                            size += value.byteLength;
+                            if (size > maxBytes) {
+                                await reader.cancel();
+                                return { tooLarge: true };
+                            }
+                            text += decoder.decode(value, { stream: true });
+                        }
+                        return { status: response.status, text: text + decoder.decode() };
+                    } finally {
+                        reader.releaseLock();
+                    }
+                }
+                """, manifestUrl.AbsoluteUri, MaxResultSizeInBytes);
+            cancelToken.ThrowIfCancellationRequested();
+            if (result.TryGetProperty("tooLarge", out var tooLarge) && tooLarge.GetBoolean())
+            {
+                throw new ManifestDetectionException(StatusCodes.Status413PayloadTooLarge, "The original manifest exceeds the 2 MB result limit.");
+            }
+            var status = result.GetProperty("status").GetInt32();
+            if (status is < 200 or >= 300)
+            {
+                throw new ManifestDetectionException(StatusCodes.Status502BadGateway, $"Fetching the manifest in the browser failed with HTTP {status}.");
+            }
+            return CreateRawManifestDetection(manifestUrl, result.GetProperty("text").GetString());
+        }
+        catch (Exception error) when (error is PuppeteerException or TimeoutException or UriFormatException)
+        {
+            cancelToken.ThrowIfCancellationRequested();
+            throw failure ?? new ManifestDetectionException(StatusCodes.Status502BadGateway, "Browser manifest discovery failed while loading the page or fetching the manifest.", error);
+        }
+    }
+
+    /// <summary>Fetches the original manifest through the guarded HTTP client and validates its JSON.</summary>
+    private async Task<ManifestDetection> FetchRawManifestAsync(Uri manifestUrl, ILogger logger, CancellationToken cancelToken)
+    {
+        ValidateRawManifestUrl(manifestUrl);
+        var json = await FetchRawResourceAsync(manifestUrl, isManifest: true, logger, cancelToken);
+        return CreateRawManifestDetection(manifestUrl, json);
+    }
+
+    /// <summary>Retains safe fetch failure details without exposing upstream response content.</summary>
+    private async Task<string?> FetchRawResourceAsync(Uri url, bool isManifest, ILogger logger, CancellationToken cancelToken)
+    {
+        try
+        {
+            return await webStringCache.GetOrFetchOrThrowAsync(url, isManifest ? Constants.ManifestMimeTypes : ["text/html"],
+                logger, cancelToken, MaxResultSizeInBytes);
+        }
+        catch (OperationCanceledException) when (cancelToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error) when (PublicNetworkGuard.IsAccessDenied(error))
+        {
+            throw new ManifestDetectionException(StatusCodes.Status400BadRequest, "The website or manifest URL must point to a public address.", error);
+        }
+        catch (ResourceTooLargeException error)
+        {
+            throw new ManifestDetectionException(isManifest ? StatusCodes.Status413PayloadTooLarge : StatusCodes.Status502BadGateway,
+                isManifest ? "The original manifest exceeds the 2 MB result limit." : "The website HTML exceeds the 2 MB fetch limit.", error);
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+        {
+            var status = error is HttpRequestException { StatusCode: { } httpStatus } ? $" (HTTP {(int)httpStatus})" : "";
+            throw new ManifestDetectionException(StatusCodes.Status502BadGateway,
+                $"Unable to fetch the {(isManifest ? "manifest" : "website HTML")}{status}. The upstream request failed or timed out.", error);
+        }
+    }
+
+    /// <summary>Checks original JSON without stripping images, custom properties, or inline manifest URLs.</summary>
+    private static ManifestDetection CreateRawManifestDetection(Uri manifestUrl, string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new ManifestDetectionException(StatusCodes.Status502BadGateway, "The manifest response was empty.");
+        }
+        if (Encoding.UTF8.GetByteCount(json) > MaxResultSizeInBytes)
+        {
+            throw new ManifestDetectionException(StatusCodes.Status413PayloadTooLarge, "The original manifest exceeds the 2 MB result limit.");
+        }
+        try
+        {
+            var manifest = JsonSerializer.Deserialize<JsonElement>(json);
+            if (manifest.ValueKind is not JsonValueKind.Object)
+            {
+                throw new ManifestDetectionException(StatusCodes.Status502BadGateway, "The manifest JSON root must be an object.");
+            }
+            return new ManifestDetection { Url = manifestUrl, Manifest = manifest, ManifestRaw = json };
+        }
+        catch (JsonException error)
+        {
+            throw new ManifestDetectionException(StatusCodes.Status502BadGateway, "The manifest response was not valid JSON.", error);
+        }
+    }
+
+    /// <summary>Blocks non-public and unsupported manifest targets before HTTP or browser fetching.</summary>
+    private static void ValidateRawManifestUrl(Uri manifestUrl)
+    {
+        if (manifestUrl.Scheme is "data")
+        {
+            return;
+        }
+        if (!manifestUrl.IsAbsoluteInternetHttpOrHttps() || !string.IsNullOrEmpty(manifestUrl.UserInfo))
+        {
+            throw new ManifestDetectionException(StatusCodes.Status400BadRequest, "The manifest URL must be a public HTTP(S) URL without credentials, or an inline data URL.");
+        }
     }
 
     /// <summary>
@@ -124,7 +301,7 @@ public class ManifestDetector
         return manifestContext;
     }
 
-    private static async Task<Uri?> TryGetManifestUrlFromPuppeteer(IPage puppeteerPage, Uri appUrl, ILogger logger, CancellationToken cancelToken)
+    private static async Task<Uri?> TryGetManifestUrlFromPuppeteer(IPage puppeteerPage, Uri appUrl, ILogger logger, CancellationToken cancelToken, bool throwOnError = false)
     {
         try
         {
@@ -146,7 +323,7 @@ public class ManifestDetector
             logger.LogInformation("Manifest detected via Puppeteer for {appUrl}. Manifest URL: {manifestUrl}", appUrl, manifestUrl);
             return new Uri(appUrl, manifestUrl);
         }
-        catch (Exception error)
+        catch (Exception error) when (!throwOnError)
         {
             logger.LogWarning(error, "Error using Puppeteer to find manifest link in {appUrl}.", appUrl);
             return null;
