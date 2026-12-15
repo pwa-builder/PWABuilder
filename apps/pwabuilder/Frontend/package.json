@@ -15,6 +15,7 @@
     "test:packaging-config:browser": "playwright test --config playwright.packaging.config.ts",
     "test:admin:unit": "node --test tests/support-admin.test.mjs",
     "test:usage:unit": "node --test tests/usage-analytics.test.mjs",
+    "test:report:browser": "playwright test --config playwright.report.config.ts",
     "test:admin:browser": "playwright test --config playwright.admin.config.ts",
     "preinstall": "node ../../../scripts/setupDeps.js"
   },

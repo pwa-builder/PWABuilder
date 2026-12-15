@@ -8,6 +8,17 @@ The backend uses Redis atomic lists for storing PWA analysis tasks to be process
 
 Running locally, however, uses in-memory queues and cache, so no need to set up Redis to run locally. Instead, just hit F5 and it will run locally.
 
+## Report card error states
+
+If starting, checking, or processing an analysis fails, the report card stops
+loading and replaces its results with a persistent error and **Try again**
+action. Incomplete checks are not displayed as finished scores. Retrying restores
+the normal loading state; worker failures also retain their error-details dialog.
+
+From `apps/pwabuilder/Frontend`, run `npm run test:report:browser` for the
+local-only browser regression suite. It mocks the analysis API and does not
+create analyses or usage records in Azure.
+
 ## Admin sign-in persistence
 
 The private `/admin` diagnostics page uses MSAL's `localStorage` account and token cache
