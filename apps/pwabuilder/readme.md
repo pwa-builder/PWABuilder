@@ -19,6 +19,23 @@ From `apps/pwabuilder/Frontend`, run `npm run test:report:browser` for the
 local-only browser regression suite. It mocks the analysis API and does not
 create analyses or usage records in Azure.
 
+## PR analysis queue
+
+The Azure DevOps PR deployment script sets web PR slots to use the existing
+`analysis-jobs-staging` Azure Storage queue. They reuse the source preview slot's
+runtime identity and its queue permissions, so new web PR slots do not require
+separate analysis queues or role assignments. Redeploying an existing web PR slot
+also replaces its old per-PR queue setting.
+
+Staging and all web PR workers compete for these analysis jobs. A PR's analysis
+may therefore run on staging code or another PR's code; analysis processing is
+not isolated by code version. Cosmos analysis storage is unchanged, as are
+production and Android packaging queues. Existing per-PR queues are not deleted.
+
+Run `pwsh -NoProfile -File .azure-pipelines/scripts/tests/test-pr-slot.ps1`
+from the repository root to verify deployment settings and guards without Azure
+access.
+
 ## ImageSharp license
 
 ImageSharp validates its license at build time. The included `sixlabors.lic` is an
