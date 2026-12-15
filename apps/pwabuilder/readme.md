@@ -8,6 +8,15 @@ The backend uses Redis atomic lists for storing PWA analysis tasks to be process
 
 Running locally, however, uses in-memory queues and cache, so no need to set up Redis to run locally. Instead, just hit F5 and it will run locally.
 
+## ImageSharp license
+
+ImageSharp validates its license at build time. The included `sixlabors.lic` is an
+assembly-scoped community license for `PWABuilder` and expires on March 2, 2028.
+It is automatically discovered beside `PWABuilder.csproj`; contributors and CI
+do not need a separate key. Six Labors permits these assembly-scoped community
+keys in public repositories; unrestricted community and commercial keys must
+remain private. See the [ImageSharp licensing documentation](https://docs.sixlabors.com/articles/imagesharp/index.html#license).
+
 ## Admin sign-in persistence
 
 The private `/admin` diagnostics page uses MSAL's `localStorage` account and token cache
