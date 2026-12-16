@@ -10,6 +10,8 @@ on:
       - ".github/scripts/wait-webapp-ready.ps1"
       - ".github/scripts/tests/**"
       - ".github/scripts/publish-pr-deployment-links.cjs"
+      - ".azure-pipelines/scripts/test-windows-packaging.ps1"
+      - ".azure-pipelines/scripts/tests/test-windows-packaging.ps1"
     branches: ["main"]
   pull_request:
     types: [opened, synchronize, reopened]
@@ -21,6 +23,8 @@ on:
       - ".github/scripts/wait-webapp-ready.ps1"
       - ".github/scripts/tests/**"
       - ".github/scripts/publish-pr-deployment-links.cjs"
+      - ".azure-pipelines/scripts/test-windows-packaging.ps1"
+      - ".azure-pipelines/scripts/tests/test-windows-packaging.ps1"
     branches: [main]
   workflow_dispatch:
 
@@ -47,6 +51,7 @@ jobs:
           & ./.github/scripts/tests/test-windows-deployment.ps1
           & ./.github/scripts/tests/test-webapp-readiness.ps1
           & ./.github/scripts/tests/test-pr-slot.ps1
+          & ./.azure-pipelines/scripts/tests/test-windows-packaging.ps1
       - uses: microsoft/variable-substitution@v1
         with:
           files: "./apps/pwabuilder-microsoft-store/appsettings.Production.json"
@@ -185,6 +190,12 @@ jobs:
         run: |
           & ./.github/scripts/wait-webapp-ready.ps1 -AppName pwabuilder-windows-docker `
             -Slot staging -Url https://pwabuilder-windows-docker-staging.azurewebsites.net/
+
+      - name: Verify staging Windows packaging
+        shell: pwsh
+        run: |
+          & ./.azure-pipelines/scripts/test-windows-packaging.ps1 `
+            -Url https://pwabuilder-windows-docker-staging.azurewebsites.net/
 
       - name: Upload startup diagnostics
         if: failure()
