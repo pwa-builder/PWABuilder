@@ -6,6 +6,7 @@ import { AdminClient, safeError } from './support/admin-client.ts';
 import { adminRoute, callbackPath } from './support/admin-route.ts';
 import { renderAnalysis, renderDashboard, renderPackage } from './support/admin-diagnostics.ts';
 import type { PageNavigation } from './support/admin-diagnostics.ts';
+import './support/usage-statistics.ts';
 
 type Section = 'analysis' | 'package';
 interface PagingState {
@@ -28,6 +29,7 @@ export class SupportAdmin extends LitElement {
   @state() private message = '';
   @state() private busy = false;
   @state() private signedIn = false;
+  @state() private showStatistics = false;
   @state() private interactionRequired = false;
   @state() private pathname = window.location.pathname;
   @state() private paging: Record<Section, PagingState> = { analysis: { previous: [] }, package: { previous: [] } };
@@ -79,6 +81,7 @@ export class SupportAdmin extends LitElement {
   private clear(): number {
     this.request?.abort();
     this.data = null;
+    this.showStatistics = false;
     this.paging = { analysis: { previous: [] }, package: { previous: [] } };
     this.busy = false;
     return ++this.generation;
@@ -103,6 +106,7 @@ export class SupportAdmin extends LitElement {
       }
       this.pathname = window.location.pathname;
       this.signedIn = this.client.signedIn;
+      this.showStatistics = this.signedIn && adminRoute(this.pathname)?.kind === 'dashboard';
       if (!this.signedIn) {
         this.message = 'Sign in to view private support diagnostics.';
         return;
@@ -239,6 +243,7 @@ export class SupportAdmin extends LitElement {
         <wa-button ?disabled=${this.busy} @click=${this.load}>Retry</wa-button>
       </nav>
       <p role="status" aria-live="polite">${this.busy ? 'Loading support diagnostics…' : this.message}</p>
+      ${this.showStatistics ? html`<usage-statistics .client=${this.client}></usage-statistics>` : nothing}
       ${this.data === null ? nothing : route?.kind === 'analysis' ? renderAnalysis(this.data, true)
         : route?.kind === 'package' ? renderPackage(this.data, true) : renderDashboard(this.data, {
           analysis: this.pageNavigation('analysis'), package: this.pageNavigation('package'),

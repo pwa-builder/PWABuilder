@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Mvc;
 using PWABuilder.Common;
+using PWABuilder.Models;
 using PWABuilder.Services;
+using System.Text.Json;
 
 namespace PWABuilder.Controllers;
 
@@ -17,6 +19,47 @@ public class ManifestsController : ControllerBase
     public ManifestsController(ILogger<ManifestsController> logger)
     {
         this.logger = logger;
+    }
+
+    /// <summary>Finds a website's original web manifest, returning HTTP errors when detection fails.</summary>
+    /// <param name="site">The public HTTPS website URL.</param>
+    /// <param name="detector">The manifest discovery service.</param>
+    /// <param name="cancellationToken">The request cancellation token.</param>
+    /// <returns>The manifest URL and original JSON object, limited to a 2 MB serialized response.</returns>
+    [HttpGet("find")]
+    public async Task<IActionResult> Find([FromQuery] string? site, [FromServices] ManifestDetector detector, CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(site, UriKind.Absolute, out var siteUrl) || !siteUrl.IsAbsoluteInternetHttps() || !string.IsNullOrEmpty(siteUrl.UserInfo))
+        {
+            return Problem(statusCode: StatusCodes.Status400BadRequest, title: "Invalid website URL",
+                detail: "Site must be an absolute HTTPS URL pointing to a public address, without credentials.");
+        }
+        try
+        {
+            var detection = await detector.DetectRawAsync(siteUrl, logger, cancellationToken);
+            var json = JsonSerializer.SerializeToUtf8Bytes(new { manifestUrl = detection.Url.AbsoluteUri, manifest = detection.Manifest });
+            if (json.Length > ManifestDetector.MaxResultSizeInBytes)
+            {
+                return Problem(statusCode: StatusCodes.Status413PayloadTooLarge, title: "Manifest result too large",
+                    detail: "The complete JSON response, including the manifest URL, exceeds the 2 MB limit (2097152 UTF-8 bytes).");
+            }
+            return File(json, "application/json");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ManifestDetectionException error)
+        {
+            logger.LogWarning(error, "Manifest discovery failed with HTTP {statusCode}.", error.StatusCode);
+            return Problem(statusCode: error.StatusCode, title: "Manifest detection failed", detail: error.Message);
+        }
+        catch (Exception error)
+        {
+            logger.LogError(error, "Unexpected manifest discovery failure.");
+            return Problem(statusCode: StatusCodes.Status500InternalServerError, title: "Manifest detection failed",
+                detail: "An unexpected error occurred while detecting the manifest.");
+        }
     }
 
     /// <summary>

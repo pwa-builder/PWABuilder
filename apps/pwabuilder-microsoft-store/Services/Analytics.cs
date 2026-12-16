@@ -8,6 +8,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.PWABuilder.Common;
 
 namespace PWABuilder.MicrosoftStore
 {
@@ -21,17 +22,20 @@ namespace PWABuilder.MicrosoftStore
         private readonly TelemetryClient telemetryClient;
         private readonly CosmosDbService cosmosDbService;
         private readonly bool isAppInsightsEnabled;
+        private readonly IUsageAnalytics usage;
 
         public Analytics(
             IOptions<AppSettings> settings,
             ILogger<Analytics> logger,
             TelemetryClient telemetryClient,
-            CosmosDbService cosmosDbService)
+            CosmosDbService cosmosDbService,
+            IUsageAnalytics usage)
         {
             this.settings = settings;
             this.logger = logger;
             this.telemetryClient = telemetryClient;
             this.cosmosDbService = cosmosDbService;
+            this.usage = usage;
             this.isAppInsightsEnabled = !string.IsNullOrEmpty(this.settings.Value.ApplicationInsightsConnectionString);
         }
 
@@ -73,6 +77,10 @@ namespace PWABuilder.MicrosoftStore
         /// <param name="analyticsInfo">The analytics info associated with this package generation request.</param>
         public async Task RecordStorePackageSuccess(WindowsAppPackageOptions packageOptions, WindowsPackageType? packageType, AnalyticsInfo analyticsInfo)
         {
+            if (packageType is WindowsPackageType.StorePackage)
+            {
+                await usage.RecordAsync(analyticsInfo.VisitorId, UsageMetrics.MicrosoftStore);
+            }
             var package = new PwaBuilderMsStorePackage
             {
                 Id = analyticsInfo.correlationId ?? Guid.NewGuid().ToString(),

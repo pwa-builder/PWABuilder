@@ -90,6 +90,20 @@ PWA's iOS platform is more narrow in scope, aiming to make your PWA run well, as
 
 If Cordova's broader approach is the right tool for your PWA on iOS, by all means use it.
 
+## Why does OAuth fail or ask me to sign in again on the first attempt?
+
+The iOS template restricts navigation to the app's origins and the authentication origins configured in PWABuilder. Those permitted URLs are used for `authOrigins` and `WKAppBoundDomains` in the generated Xcode project.
+
+Before packaging, add every domain used by your sign-in provider and its redirect flow to **Permitted URLs**:
+
+- For Sign in with Apple, `appleid.apple.com` is required.
+- For Google sign-in, `accounts.google.com` is commonly required. Some flows also use `accounts.youtube.com` or another Google account domain.
+- If the OAuth redirect passes through a separate backend domain, include that domain too. Your main PWA origin is already configured separately.
+
+After changing this list, regenerate the app package and rebuild it in Xcode. A provider session created during the first attempt can make the second attempt succeed, so testing only the second attempt may hide a missing domain.
+
+If the first attempt still fails, use Safari Web Inspector to identify the blocked navigation or the last redirect domain and include that domain when reporting the problem. Provider rules and redirect chains vary, so adding one common domain does not guarantee that every OAuth flow will work.
+
 ## Need more help?
 
 If you're stuck, the PWABuilder team would be glad to point you in the right direction. [Open an issue](https://github.com/pwa-builder/PWABuilder/issues/new?assignees=&labels=ios-platform,question%20%3Agrey_question%3A&body=Type%20your%20question%20here.%20Please%20include%20the%20URL%20to%20your%20PWA.%0A%0A%3E%20If%20my%20answer%20was%20in%20the%20docs%20all%20along%2C%20I%20promise%20to%20give%20%245%20USD%20to%20charity.) and we'll help walk you through it.

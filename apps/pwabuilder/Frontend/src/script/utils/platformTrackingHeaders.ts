@@ -1,3 +1,5 @@
+import { getUsageHeaders } from './usage-analytics';
+
 const identifier = 'PWABuilder';
 const version = '1.0.0';
 
@@ -25,6 +27,7 @@ export function getHeaders(){
     sessionStorage.setItem('uid', uid)
   }
   let headers = {
+    ...getUsageHeaders(),
     'platform-identifier': identifier, 
     'platform-identifier-version': version,
     'correlation-id': uid

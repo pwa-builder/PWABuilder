@@ -189,6 +189,14 @@ export class AdminClient {
         query.set(name, cursor);
       }
     }
+    return this.requestJson(route.apiPath + (query.size ? `?${query}` : ''), signal);
+  }
+
+  async getStatistics(signal?: AbortSignal): Promise<unknown> {
+    return this.requestJson('/api/admin/statistics', signal);
+  }
+
+  private async requestJson(apiPath: string, signal?: AbortSignal): Promise<unknown> {
     if (!this.ready || !this.auth || !this.signedIn) {
       throw new AdminError('Sign in to view private support diagnostics.', true);
     }
@@ -197,7 +205,7 @@ export class AdminClient {
     if (!token.accessToken || this.signedOut || signal?.aborted) {
       throw new AdminError('The support request was cancelled.');
     }
-    const response = await this.request(route.apiPath + (query.size ? `?${query}` : ''), {
+    const response = await this.request(apiPath, {
       headers: { Authorization: `Bearer ${token.accessToken}` },
       cache: 'no-store', credentials: 'omit', redirect: 'error', signal,
     });
