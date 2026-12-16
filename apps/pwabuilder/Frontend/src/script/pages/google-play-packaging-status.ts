@@ -246,17 +246,20 @@ export class GooglePlayPackagingStatus extends LitElement {
     }
 
     private async pollJob(jobId: string): Promise<void> {
+        if (this.hasFailed) return;
+
         let job: GooglePlayPackageJob;
         try {
             job = await getGooglePlayPackageJob(jobId);
+            if (this.hasFailed) return;
             this.pollQueryErrorCount = 0; // Reset on successful query
             this.job = job;
         } catch (error) {
+            if (this.hasFailed) return;
             this.reportDelivery("poll-failed", packageFailureDetails(error));
-            if (this.pollQueryErrorCount < 1) {
-                // First failure: wait 10 seconds and try again before showing the error.
+            if (this.pollQueryErrorCount < 1 || this.shouldRetryPollError(error)) {
                 this.pollQueryErrorCount++;
-                this.reportDelivery("poll-retry");
+                this.reportDelivery("poll-retry", { attempt: this.pollQueryErrorCount });
                 setTimeout(() => this.pollJob(jobId), this.pollQueryRetryDelayMs);
             } else {
                 this.pollJobFailed(error);
@@ -278,6 +281,18 @@ export class GooglePlayPackagingStatus extends LitElement {
             // Otherwise, it's queued or processing. Poll again after a delay.
             setTimeout(() => this.pollJob(jobId), this.pollIntervalMs);
         }
+    }
+
+    private shouldRetryPollError(error: unknown): boolean {
+        if (!(error instanceof PackageRequestError) || error.phase === "authorization") {
+            return false;
+        }
+
+        if (error.phase !== "response" || error.status === undefined) {
+            return true;
+        }
+
+        return error.status === 408 || error.status === 429 || error.status >= 500;
     }
 
     private async jobCompleted(job: GooglePlayPackageJob): Promise<void> {

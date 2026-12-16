@@ -243,7 +243,8 @@ test('polling diagnostics include phase and page lifecycle context before downlo
   });
   await expect.poll(() => events.map(event => event.event)).toContain('page-left');
   expect(events.some(event => event.event === 'poll-failed' && event.status === 503 && event.phase === 'response')).toBe(true);
-  expect(events.some(event => event.event === 'poll-stopped')).toBe(true);
+  expect(events.some(event => event.event === 'poll-retry')).toBe(true);
+  expect(events.some(event => event.event === 'poll-stopped')).toBe(false);
   expect(events.some(event => event.event === 'offline')).toBe(true);
   expect(events.some(event => event.event === 'client-error' && event.errorName === 'TypeError')).toBe(true);
   expect(JSON.stringify(events)).not.toContain('secret-marker');
@@ -325,4 +326,75 @@ test('body-read failures keep their phase and HTTP status without exposing the e
     }
   });
   expect(details).toEqual({ phase: 'body', status: 200, errorName: 'TypeError' });
+});
+
+test('Google Play status polling recovers after repeated transient fetch failures', async ({ page }) => {
+  const jobId = 'googleplaypackagejob:example.com:poll-retry';
+  let statusAttempts = 0;
+  await page.route('**/packaging-test', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><html lang="en"><title>Packaging test</title><body></body></html>'
+  }));
+  await page.route('**/api/packaging/config', route => route.fulfill({
+    json: { androidPackageGeneratorUrl: 'https://pwabuilder-cloudapk.azurewebsites.net' }
+  }));
+  await page.route('https://pwabuilder-cloudapk.azurewebsites.net/**', async route => {
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+    if (route.request().method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers });
+      return;
+    }
+
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/getPackageJob') {
+      statusAttempts++;
+      if (statusAttempts <= 2) {
+        await route.abort('connectionreset');
+        return;
+      }
+      await route.fulfill({
+        headers,
+        json: {
+          id: jobId,
+          supportReference: null,
+          pwaUrl: 'https://example.com',
+          analysisId: null,
+          status: 'Completed',
+          createdAt: new Date().toISOString(),
+          retryCount: 0,
+          name: 'Example',
+          logs: [],
+          errors: [],
+          downloadAvailable: true,
+        },
+      });
+    } else if (path === '/downloadPackageZip') {
+      await route.fulfill({ headers, contentType: 'application/zip', body: 'zip' });
+    } else if (path === '/packageJobDiagnostics') {
+      await route.fulfill({ status: 204, headers });
+    } else {
+      throw new Error(`Unexpected packaging request: ${path}`);
+    }
+  });
+  await page.goto('/packaging-test');
+  await page.evaluate(async (id) => {
+    localStorage.setItem(`package-owner:${id}`, 'a'.repeat(43));
+    const modulePath = '/src/script/pages/google-play-packaging-status.ts';
+    await import(/* @vite-ignore */ modulePath);
+    const element = document.createElement('google-play-packaging-status') as HTMLElement & {
+      updateComplete: Promise<void>;
+    };
+    Reflect.set(element, 'pollIntervalMs', 0);
+    Reflect.set(element, 'pollQueryRetryDelayMs', 0);
+    Reflect.set(element, 'downloadBlob', () => {});
+    Reflect.set(element, 'jobId', id);
+    document.body.append(element);
+    await element.updateComplete;
+  }, jobId);
+
+  await expect.poll(() => statusAttempts, { timeout: 1000 }).toBe(3);
+  const state = await page.locator('google-play-packaging-status').evaluate(element => ({
+    hasFailed: Reflect.get(element, 'hasFailed'),
+    jobStatus: Reflect.get(Reflect.get(element, 'job'), 'status'),
+  }));
+  expect(state).toEqual({ hasFailed: false, jobStatus: 'Completed' });
 });
