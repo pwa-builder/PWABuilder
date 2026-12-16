@@ -20,6 +20,7 @@ using Microsoft.IdentityModel.Tokens;
 using PWABuilder.Controllers;
 using PWABuilder.Models;
 using PWABuilder.Services;
+using Microsoft.PWABuilder.Common;
 using Xunit;
 
 namespace PWABuilder.Tests;
@@ -91,13 +92,58 @@ public sealed class SupportAdminTests
     {
         await using var app = await CreateAppAsync(true);
         var client = CreateClient(app, Principal(authenticated, tenant, role));
-        foreach (var path in new[] { "/api/admin", "/api/admin/analyses/analysis:example.com:123", $"/api/admin/package-jobs/{Guid.NewGuid():D}" })
+        foreach (var path in new[] { "/api/admin", "/api/admin/statistics", "/api/admin/analyses/analysis:example.com:123", $"/api/admin/package-jobs/{Guid.NewGuid():D}" })
         {
             var response = await client.GetAsync(path);
             Assert.Equal(status, (int)response.StatusCode);
             Assert.True(response.Headers.CacheControl?.NoStore);
             Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
         }
+    }
+
+    /// <summary>Public input can record visits but cannot report package outcomes or supply timestamps.</summary>
+    [Fact]
+    public async Task Statistics_expose_only_distinct_aggregates_and_visit_input_is_restricted()
+    {
+        await using var app = await CreateAppAsync(true);
+        var client = CreateClient(app, Principal(true, true, true));
+        var visitor = Guid.NewGuid().ToString();
+        using var publicClient = app.GetTestClient();
+        Assert.Equal(HttpStatusCode.BadRequest, (await publicClient.PostAsync("/api/usage/visit", null)).StatusCode);
+        publicClient.DefaultRequestHeaders.Add(UsageMetrics.VisitorHeader, visitor);
+        Assert.Equal(HttpStatusCode.NoContent, (await publicClient.PostAsync("/api/usage/visit", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await publicClient.PostAsync("/api/usage/visit", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await publicClient.PostAsync("/api/usage/ios", null)).StatusCode);
+        var response = await client.GetAsync("/api/admin/statistics");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var json = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(visitor, json);
+        Assert.DoesNotContain("lastDay", json);
+        var statistics = JsonDocument.Parse(json).RootElement;
+        var periods = statistics.GetProperty("periods");
+        Assert.Equal(5, periods.GetArrayLength());
+        Assert.Equal(1, periods[0].GetProperty("counts").GetProperty("visit").GetInt64());
+        Assert.Equal(JsonValueKind.Null, periods[0].GetProperty("counts").GetProperty("ios").ValueKind);
+    }
+
+    /// <summary>A database outage is unavailable rather than an apparently valid zero-user snapshot.</summary>
+    [Fact]
+    public async Task Unavailable_statistics_do_not_break_existing_diagnostics()
+    {
+        await using var app = await CreateAppAsync(true, services =>
+            services.AddSingleton<IUsageStatistics, UnavailableUsageStatistics>());
+        var client = CreateClient(app, Principal(true, true, true));
+        var response = await client.GetAsync("/api/admin/statistics");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.DoesNotContain("private database error", await response.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/admin")).StatusCode);
+    }
+
+    private sealed class UnavailableUsageStatistics : IUsageStatistics
+    {
+        public Task<UsageStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("private database error");
     }
 
     /// <summary>Missing configuration disables support while the public app remains available.</summary>
@@ -526,7 +572,7 @@ public sealed class SupportAdminTests
         } : []).Build();
 
     /// <summary>Hosts the actual bearer handler with an offline signing key instead of Entra metadata.</summary>
-    private static async Task<WebApplication> CreateAppAsync(bool configured)
+    private static async Task<WebApplication> CreateAppAsync(bool configured, Action<IServiceCollection>? customize = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
@@ -541,7 +587,13 @@ public sealed class SupportAdminTests
         builder.Services.AddSingleton<IAnalysisStore, InMemoryAnalysisStore>();
         builder.Services.AddSingleton<IRedisCache, InMemoryRedisCache>();
         builder.Services.AddScoped<SupportDiagnosticsService>();
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<InMemoryUsageAnalytics>();
+        builder.Services.AddSingleton<IUsageAnalytics>(services => services.GetRequiredService<InMemoryUsageAnalytics>());
+        builder.Services.AddSingleton<IUsageStatistics>(services => services.GetRequiredService<InMemoryUsageAnalytics>());
+        builder.Services.AddMemoryCache();
         builder.Services.AddControllersWithViews().AddApplicationPart(typeof(SupportAdminController).Assembly);
+        customize?.Invoke(builder.Services);
         var app = builder.Build();
         app.UseRouting();
         app.UseSupportAdmin(enabled);

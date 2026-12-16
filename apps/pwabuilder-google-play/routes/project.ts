@@ -14,6 +14,7 @@ import { canAccessPackageJob, PackageJobAccess } from "../utils/package-job-acce
 import { blobStorage } from "../services/azureStorageBlobService.js";
 import { validateAndroidOptionsRequest } from '../utils/android-options-validation.js';
 import { deliveryErrorDetails, isBrowserDeliveryEvent, recordDeliveryEvent } from '../utils/package-delivery-diagnostics.js';
+import { recordGooglePlayUsage, visitorId } from '../services/usage-analytics.js';
 
 const router = express.Router();
 
@@ -158,6 +159,9 @@ async function generatePackageZip(request: express.Request, response: express.Re
         console.info("Generating app package...");
         const zipFile = await packageCreator.createZip(apkRequest.options);
         response.sendFile(zipFile, {});
+        if (!apkRequest.options.isMetaQuest) {
+            await recordGooglePlayUsage(request.headers["x-pwabuilder-visitor-id"]);
+        }
         trackEvent(analyticsInfo, null, true);
         console.info('Package generation completed successfully.');
     } catch (err) {
@@ -316,6 +320,7 @@ async function enqueuePackage(request: express.Request, response: express.Respon
     try {
         // Enqueue the job.
         const packageOptions = apkRequest.options;
+        analyticsInfo.visitorId = visitorId(request.headers["x-pwabuilder-visitor-id"]);
         packageOptions.analyticsInfo = analyticsInfo;
         const receipt = await packageJobQueue.enqueue(packageOptions);
 

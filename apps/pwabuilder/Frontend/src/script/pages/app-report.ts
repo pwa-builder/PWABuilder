@@ -239,7 +239,14 @@ export class AppReport extends LitElement {
 
     private async checkAnalysisStatus(): Promise<void> {
         if (this.analysisId) {
-            const analysis = await getAnalysis(this.analysisId);
+            let analysis: Analysis | null;
+            try {
+                analysis = await getAnalysis(this.analysisId);
+            } catch (error) {
+                console.error("Unable to check analysis status.", error);
+                this.analysisFailed();
+                return;
+            }
             if (analysis) {
                 await this.analysisUpdated(analysis);
             } else {
@@ -272,9 +279,12 @@ export class AppReport extends LitElement {
     }
 
     analysisFailed(): void {
+        window.clearTimeout(this.analysisStatusCheckHandle);
         this.runningTests = false;
+        this.errorMessage = "The analysis could not be completed. Please try again.";
         this.appCard = this.createMissingAppCard(this.analysis?.url || "");
         this.isAppCardInfoLoading = false;
+        this.proxyLoadingImage = false;
 
         this.showAnalysisErrorDialog();
     }
@@ -296,6 +306,7 @@ export class AppReport extends LitElement {
 
     // Runs the Manifest, SW and SEC Tests. Sets "canPackage" to true or false depending on the results of each test
     async runAllTests(url: string, retryOnFailure = true) {
+        this.errorMessage = undefined;
         this.runningTests = true;
         this.isAppCardInfoLoading = true;
 
@@ -1127,14 +1138,7 @@ export class AppReport extends LitElement {
             </div>
           </div>
 
-          ${this.renderIconErrorBanner()}          
-          ${this.renderTodos()}
-          ${this.renderManifestSection()}
-
-          <div id="two-cell-row">
-            ${this.renderServiceWorkerFeaturesSection()}
-            ${this.renderAppCapabilitiesSection()}
-          </div>
+          ${this.renderAnalysisResults()}
         </div>
       </div>
 
@@ -1151,6 +1155,33 @@ export class AppReport extends LitElement {
       ${this.renderAnalysisInfoDialog()}
       ${this.renderAnalysisErrorDialog()}
     `;
+    }
+
+    private renderAnalysisResults(): TemplateResult {
+        if (this.errorMessage) {
+            return html`
+                <div class="feedback-holder type-error" role="alert">
+                    <img src="/assets/new/stop.svg" alt="" />
+                    <div class="error-info">
+                        <p class="error-title">Unable to analyze your web app</p>
+                        <p class="error-desc">${this.errorMessage}</p>
+                        <div class="error-actions">
+                            <wa-button variant="brand" @click=${() => this.retest(false)}>Try again</wa-button>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        return html`
+            ${this.renderIconErrorBanner()}
+            ${this.renderTodos()}
+            ${this.renderManifestSection()}
+            <div id="two-cell-row">
+                ${this.renderServiceWorkerFeaturesSection()}
+                ${this.renderAppCapabilitiesSection()}
+            </div>
+        `;
     }
 
     renderShareScore(): TemplateResult {
@@ -1453,10 +1484,12 @@ export class AppReport extends LitElement {
     }
 
     showAnalysisErrorDialog(): void {
-        const dialog = this.shadowRoot?.querySelector(".analysis-error-dialog") as WaDialog | null;
-        if (dialog) {
-            dialog.open = true;
-        }
+        void this.updateComplete.then(() => {
+            const dialog = this.shadowRoot?.querySelector(".analysis-error-dialog") as WaDialog | null;
+            if (dialog) {
+                dialog.open = true;
+            }
+        });
     }
 
     toggleTodoFilter(level: PwaCapabilityLevel) {
