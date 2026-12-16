@@ -326,3 +326,19 @@ patched image to every slot/worker before resuming. Separately move builds into
 per-job, non-root sandboxes without backend credentials or managed-identity access;
 keep signing and artifact publication outside those sandboxes. Running as non-root
 alone does not remove managed-identity access.
+
+## Anonymous usage analytics
+
+Successful Google Play generation records a distinct anonymous-browser metric;
+Meta Quest and failed/enqueued-only jobs do not count. The optional
+`x-pwabuilder-visitor-id` UUID travels only in private queue metadata. The worker
+records success after artifact upload, so closing the browser does not lose the
+completion event. It is not included in public job status or diagnostic records.
+
+Set `USAGE_COSMOS_ENDPOINT`, `USAGE_COSMOS_DATABASE`, and optionally
+`USAGE_COSMOS_CONTAINER` (default `usage`) to the admin dashboard's shared usage
+container. Authentication uses the existing
+`AZURE_MANAGED_IDENTITY_APPLICATION_ID`, with `AZURE_CLIENT_ID` accepted as a
+fallback. Failures are logged without raw identifiers and do not fail packaging.
+See [admin usage statistics deployment](../pwabuilder/readme.md#admin-usage-statistics)
+for provisioning, managed-identity rights, TTL/indexing, and counting limitations.

@@ -114,6 +114,7 @@ function Reset-Case($case) {
         TargetConfig = @{ autoSwapSlotName = '' }
     }
     if ($case.Site) { foreach ($k in $case.Site.Keys) { $global:T.Site[$k] = $case.Site[$k] } }
+    if ($case.Settings) { foreach ($k in $case.Settings.Keys) { $global:T.Settings[$k] = $case.Settings[$k] } }
     $env:BUILD_REASON = 'PullRequest'
     $env:BUILD_REPOSITORY_NAME = 'pwa-builder/PWABuilder'
     $env:BUILD_REPOSITORY_PROVIDER = 'GitHub'
@@ -137,6 +138,8 @@ $deployCases = @(
     @{ Name = 'Creates a web PR slot, cloning preview, stopping before one start'; Expect = 'create' }
     @{ Name = 'Updates an existing slot without recreating it'; Expect = 'update'; Slots = @('preview', 'pr-123'); Tags = @{ prBuildId = '700' } }
     @{ Name = 'Redeploys the same build ID (re-run attempt)'; Expect = 'update'; Slots = @('preview', 'pr-123'); Tags = @{ prBuildId = '777' } }
+    @{ Name = 'Web PR analysis queue does not inherit a production queue override'; Expect = 'create'; Settings = @{ AppSettings__AnalysisJobQueueName = 'analysis-jobs-production' } }
+    @{ Name = 'Web PR redeploy replaces an old isolated queue override'; Expect = 'update'; Slots = @('preview', 'pr-123'); Settings = @{ AppSettings__AnalysisJobQueueName = 'analysis-jobs-pr-123' } }
     @{ Name = 'Skips when the slot already runs a newer build'; Expect = 'skip'; Slots = @('preview', 'pr-123'); Tags = @{ prBuildId = '900' } }
     @{ Name = 'Closed PR turns a deploy into a delete'; Expect = 'delete'; Slots = @('preview', 'pr-123'); GitHub = @(@{ Status = 200; Body = (New-PrJson 123 'closed') }) }
     @{ Name = 'Closed PR without a slot does nothing'; Expect = 'skip'; GitHub = @(@{ Status = 200; Body = (New-PrJson 123 'closed') }) }
@@ -223,9 +226,9 @@ foreach ($case in $deployCases) {
         Assert-True ($settings.Count -eq 1 -and $settings[0].Body.properties.KeepMe -ceq 'a "quoted" value & more') "$($case.Name): must copy app settings intact"
         Assert-True ($settings[0].Body.properties.AppSettings__AzureManagedIdentityApplicationId -ceq 'pull-client') "$($case.Name): must fill an empty runtime identity"
         $queueSettings = @('AppSettings__AnalysisJobQueueName', 'PACKAGE_JOB_QUEUE_NAME')
-        $expectedQueue = @{ 'pwabuilder' = @('AppSettings__AnalysisJobQueueName', 'analysis-jobs-pr-123'); 'pwabuilder-cloudapk' = @('PACKAGE_JOB_QUEUE_NAME', 'googleplay-package-jobs-pr-123') }[$a.Name]
+        $expectedQueue = @{ 'pwabuilder' = @('AppSettings__AnalysisJobQueueName', 'analysis-jobs-staging'); 'pwabuilder-cloudapk' = @('PACKAGE_JOB_QUEUE_NAME', 'googleplay-package-jobs-pr-123') }[$a.Name]
         if ($expectedQueue) {
-            Assert-True ($settings[0].Body.properties.($expectedQueue[0]) -ceq $expectedQueue[1]) "$($case.Name): PR slot needs its own queue ($($expectedQueue[0]))"
+            Assert-True ($settings[0].Body.properties.($expectedQueue[0]) -ceq $expectedQueue[1]) "$($case.Name): PR slot must use $($expectedQueue[1])"
         }
         foreach ($name in $queueSettings) {
             if (-not $expectedQueue -or $name -cne $expectedQueue[0]) {

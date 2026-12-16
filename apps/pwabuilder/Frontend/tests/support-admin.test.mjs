@@ -131,6 +131,19 @@ test('signed-out flow is explicit and signout prevents further diagnostics', asy
   await assert.rejects(f.client.get('/admin'), /Sign in/);
 });
 
+test('statistics requests use the same scoped bearer token and never persist results', async () => {
+  const f = fixture();
+  await assert.rejects(f.client.getStatistics(), /Sign in/);
+  await f.client.initialize();
+  await f.client.getStatistics();
+  const api = f.calls.filter(call => call[0] === 'fetch').at(-1);
+  assert.equal(api[1], '/api/admin/statistics');
+  assert.equal(api[2].headers.Authorization, 'Bearer api-access-token');
+  assert.equal(api[2].cache, 'no-store');
+  assert.equal(api[2].credentials, 'omit');
+  assert.equal(f.browser.sessionStorage.getItem('statistics'), null);
+});
+
 test('401/403/404 and unexpected errors never reveal response or MSAL details', async () => {
   const f = fixture();
   await f.client.initialize();
