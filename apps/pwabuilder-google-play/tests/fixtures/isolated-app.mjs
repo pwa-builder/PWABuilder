@@ -1,12 +1,19 @@
 import { registerHooks } from 'node:module';
 
-export const effects = { builds: 0, enqueued: [], stored: new Map(), expirations: new Map(), downloads: 0, diagnosticLogs: new Map(), downloadFailure: null, diagnosticFailure: false };
+export const effects = { builds: 0, enqueued: [], stored: new Map(), expirations: new Map(), downloads: 0, diagnosticLogs: new Map(), downloadFailure: null, diagnosticFailure: false, usage: [] };
 const effectKey = Symbol.for('cloudapk-route-test-effects');
 globalThis[effectKey] = effects;
 
 // Load the real Express app/router, but prohibit builds and any production service access.
 const sources = new Map(Object.entries({
     'analytics.js': 'export function trackEvent() {}',
+    'usage-analytics.js': `
+        const effects = globalThis[Symbol.for('cloudapk-route-test-effects')];
+        export function visitorId(value) {
+            return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value) ? value : undefined;
+        }
+        export async function recordGooglePlayUsage(id) { if (id) effects.usage.push(id); }
+    `,
     'packageCreator.js': `
         const effects = globalThis[Symbol.for('cloudapk-route-test-effects')];
         export class PackageCreator {

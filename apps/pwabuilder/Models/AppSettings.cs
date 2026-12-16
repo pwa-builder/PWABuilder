@@ -12,6 +12,8 @@ public class AppSettings
     public string AzureCosmosAccountEndpoint { get; set; } = string.Empty;
     public string AzureCosmosDatabaseName { get; set; } = string.Empty;
     public string AzureCosmosAnalysesContainerName { get; set; } = string.Empty;
+    /// <summary>Dedicated shared usage container, partitioned by /id with TTL enabled.</summary>
+    public string AzureCosmosUsageContainerName { get; set; } = "usage";
     public string AzureCosmosLocalConnectionString { get; set; } = string.Empty;
     public string AzureStorageQueueUri { get; set; } = string.Empty;
     /// <summary>

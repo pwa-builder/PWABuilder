@@ -3,6 +3,7 @@ using PWABuilder.IOS.Models;
 using PWABuilder.IOS.Services;
 using PWABuilder.Models;
 using PWABuilder.Services;
+using Microsoft.PWABuilder.Common;
 
 namespace PWABuilder.IOS.Controllers
 {
@@ -13,15 +14,18 @@ namespace PWABuilder.IOS.Controllers
         private readonly ILogger<IOSPackageController> logger;
         private readonly IOSPackageCreator packageCreator;
         private readonly ITelemetryService analyticsService;
+        private readonly IUsageAnalytics usage;
 
         public IOSPackageController(
             IOSPackageCreator packageCreator,
             ITelemetryService analyticsService,
+            IUsageAnalytics usage,
             ILogger<IOSPackageController> logger
         )
         {
             this.packageCreator = packageCreator;
             this.analyticsService = analyticsService;
+            this.usage = usage;
             this.logger = logger;
         }
 
@@ -62,6 +66,7 @@ namespace PWABuilder.IOS.Controllers
             {
                 var optionsValidated = ValidateOptions(options);
                 var packageBytes = await packageCreator.Create(optionsValidated);
+                await usage.RecordAsync(Request.Headers[UsageMetrics.VisitorHeader].ToString(), UsageMetrics.Ios);
                 await analyticsService.Record(
                     optionsValidated.Url.ToString(),
                     success: true,
