@@ -14,6 +14,36 @@ To edit your manifest via the PWABuilder site:
 
 If you want more in depth documentation on manifest members, full descriptions for each member follow below. They are separated into the sections they appear in on the PWABuilder website.
 
+## Manifest detection API
+
+Find a website's manifest with:
+
+```http
+GET https://www.pwabuilder.com/api/manifests/find?site=https%3A%2F%2Fexample.com
+```
+
+`site` must be a URL-encoded, absolute HTTPS URL pointing to a public address, without credentials. PWABuilder first inspects the HTML and then tries browser-based discovery if needed.
+
+On success, HTTP `200` returns:
+
+```json
+{
+  "manifestUrl": "https://example.com/manifest.json",
+  "manifest": {
+    "name": "Example app",
+    "start_url": "/"
+  }
+}
+```
+
+`manifest` is the original JSON object, not a JSON string or a sanitized analysis result. Custom properties and inline base64 images are preserved. `manifestUrl` is the original absolute URL, including a data URL when applicable. JSON whitespace and escaping may differ from the source.
+
+The original manifest and the complete serialized response must each fit within **2 MB (2,097,152 UTF-8 bytes)**. The response limit includes the manifest URL, JSON envelope, and escaping; exactly 2,097,152 bytes is allowed. Website HTML fetching is also limited to 2 MB.
+
+Failures return `application/problem+json` with `status`, `title`, and `detail`: `400` for invalid or non-public URLs, `404` when no manifest is found, `413` when the manifest or result is too large, `502` for upstream fetch, browser, or manifest JSON errors, and `500` for unexpected server errors. A manifest must have a JSON object root.
+
+The legacy `/api/manifests/findManifestLegacyApiV2` endpoint is unchanged and still returns its legacy response format.
+
 ## Info
 
 ### name: `string`

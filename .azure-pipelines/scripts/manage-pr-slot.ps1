@@ -36,13 +36,11 @@ $PrNumberPattern = '[1-9][0-9]{0,8}'
 $AppCatalog = @{
     'pwabuilder' = @{
         SourceSlot = 'preview'; Windows = $false; AcrRepository = 'pwabuilder'; ReadyPath = '/'
-        QueueSetting = 'AppSettings__AnalysisJobQueueName'; QueuePrefix = 'analysis-jobs'
+        QueueSetting = 'AppSettings__AnalysisJobQueueName'; QueueName = 'analysis-jobs-staging'
     }
     'pwabuilder-cloudapk' = @{
-        # The packager reads its queue name from NODE_ENV only (no per-slot setting), so PR slots share the
-        # non-production queue with staging until the app supports a queue-name setting.
         SourceSlot = 'staging'; Windows = $false; AcrRepository = 'pwabuilder/cloudapk-prod'; ReadyPath = '/ping'
-        QueueSetting = $null; QueuePrefix = $null
+        QueueSetting = 'PACKAGE_JOB_QUEUE_NAME'; QueuePrefix = 'googleplay-package-jobs'
     }
     'pwabuilder-windows-docker' = @{
         SourceSlot = 'staging'; Windows = $true; AcrRepository = 'pwa-windows'; ReadyPath = '/'
@@ -360,9 +358,10 @@ function Invoke-Deploy {
     $runtimeIdentity = $settings.properties.PSObject.Properties['AppSettings__AzureManagedIdentityApplicationId']
     if ($runtimeIdentity -and [string]::IsNullOrWhiteSpace($runtimeIdentity.Value)) { $runtimeIdentity.Value = $clientId }
     if ($config.QueueSetting) {
-        # Without its own queue the PR slot would share the source slot's queue, and the source slot (running
-        # different code) could process this pull request's jobs.
-        $settings.properties | Add-Member -NotePropertyName $config.QueueSetting -NotePropertyValue "$($config.QueuePrefix)-$slot" -Force
+        # Web analyses intentionally share staging's pre-provisioned queue and runtime access.
+        # Android packaging retains a per-PR queue to isolate package processing.
+        $queueName = if ($config.QueueName) { $config.QueueName } else { "$($config.QueuePrefix)-$slot" }
+        $settings.properties | Add-Member -NotePropertyName $config.QueueSetting -NotePropertyValue $queueName -Force
     }
 
     if (-not $exists) {

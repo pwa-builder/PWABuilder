@@ -114,6 +114,7 @@ function Reset-Case($case) {
         TargetConfig = @{ autoSwapSlotName = '' }
     }
     if ($case.Site) { foreach ($k in $case.Site.Keys) { $global:T.Site[$k] = $case.Site[$k] } }
+    if ($case.Settings) { foreach ($k in $case.Settings.Keys) { $global:T.Settings[$k] = $case.Settings[$k] } }
     $env:BUILD_REASON = 'PullRequest'
     $env:BUILD_REPOSITORY_NAME = 'pwa-builder/PWABuilder'
     $env:BUILD_REPOSITORY_PROVIDER = 'GitHub'
@@ -137,6 +138,8 @@ $deployCases = @(
     @{ Name = 'Creates a web PR slot, cloning preview, stopping before one start'; Expect = 'create' }
     @{ Name = 'Updates an existing slot without recreating it'; Expect = 'update'; Slots = @('preview', 'pr-123'); Tags = @{ prBuildId = '700' } }
     @{ Name = 'Redeploys the same build ID (re-run attempt)'; Expect = 'update'; Slots = @('preview', 'pr-123'); Tags = @{ prBuildId = '777' } }
+    @{ Name = 'Web PR analysis queue does not inherit a production queue override'; Expect = 'create'; Settings = @{ AppSettings__AnalysisJobQueueName = 'analysis-jobs-production' } }
+    @{ Name = 'Web PR redeploy replaces an old isolated queue override'; Expect = 'update'; Slots = @('preview', 'pr-123'); Settings = @{ AppSettings__AnalysisJobQueueName = 'analysis-jobs-pr-123' } }
     @{ Name = 'Skips when the slot already runs a newer build'; Expect = 'skip'; Slots = @('preview', 'pr-123'); Tags = @{ prBuildId = '900' } }
     @{ Name = 'Closed PR turns a deploy into a delete'; Expect = 'delete'; Slots = @('preview', 'pr-123'); GitHub = @(@{ Status = 200; Body = (New-PrJson 123 'closed') }) }
     @{ Name = 'Closed PR without a slot does nothing'; Expect = 'skip'; GitHub = @(@{ Status = 200; Body = (New-PrJson 123 'closed') }) }
@@ -145,7 +148,7 @@ $deployCases = @(
     @{ Name = 'Head repo outside the trusted repo is skipped'; Expect = 'skip'; GitHub = @(@{ Status = 200; Body = (New-PrJson 123 'open' $sha 'someone/PWABuilder') }) }
     @{ Name = 'GitHub rate limit does not block a deploy'; Expect = 'create'; GitHub = @(@{ Status = 403; Body = '{}'; Headers = @{ 'x-ratelimit-remaining' = '0'; 'x-ratelimit-reset' = '99999999999' } }) }
     @{ Name = 'GitHub outage does not block a deploy'; Expect = 'create'; GitHub = @(@{ Throw = $true }) }
-    @{ Name = 'Google Play uses /ping and has no queue override'; Expect = 'create'; App = 'gp' }
+    @{ Name = 'Google Play uses /ping and its own package job queue'; Expect = 'create'; App = 'gp' }
     @{ Name = 'Microsoft Store deploys the locked unique tag via windowsFxVersion'; Expect = 'create'; App = 'ms' }
     @{ Name = 'Fork PR is refused before any Azure call'; Expect = 'error'; Env = @{ SYSTEM_PULLREQUEST_ISFORK = 'True' }; NoAzure = $true }
     @{ Name = 'Missing fork flag is refused'; Expect = 'error'; Env = @{ SYSTEM_PULLREQUEST_ISFORK = '$(System.PullRequest.IsFork)' }; NoAzure = $true }
@@ -222,10 +225,15 @@ foreach ($case in $deployCases) {
         $settings = @($global:T.Puts | Where-Object { $_.Url -like '*slots/pr-123/config/appsettings?*' })
         Assert-True ($settings.Count -eq 1 -and $settings[0].Body.properties.KeepMe -ceq 'a "quoted" value & more') "$($case.Name): must copy app settings intact"
         Assert-True ($settings[0].Body.properties.AppSettings__AzureManagedIdentityApplicationId -ceq 'pull-client') "$($case.Name): must fill an empty runtime identity"
-        if ($a.Name -ceq 'pwabuilder') {
-            Assert-True ($settings[0].Body.properties.AppSettings__AnalysisJobQueueName -ceq 'analysis-jobs-pr-123') "$($case.Name): web PR slot needs its own queue"
-        } else {
-            Assert-True (-not $settings[0].Body.properties.ContainsKey('AppSettings__AnalysisJobQueueName')) "$($case.Name): must not invent a queue setting"
+        $queueSettings = @('AppSettings__AnalysisJobQueueName', 'PACKAGE_JOB_QUEUE_NAME')
+        $expectedQueue = @{ 'pwabuilder' = @('AppSettings__AnalysisJobQueueName', 'analysis-jobs-staging'); 'pwabuilder-cloudapk' = @('PACKAGE_JOB_QUEUE_NAME', 'googleplay-package-jobs-pr-123') }[$a.Name]
+        if ($expectedQueue) {
+            Assert-True ($settings[0].Body.properties.($expectedQueue[0]) -ceq $expectedQueue[1]) "$($case.Name): PR slot must use $($expectedQueue[1])"
+        }
+        foreach ($name in $queueSettings) {
+            if (-not $expectedQueue -or $name -cne $expectedQueue[0]) {
+                Assert-True (-not $settings[0].Body.properties.ContainsKey($name)) "$($case.Name): must not invent a queue setting ($name)"
+            }
         }
         Assert-True ((Get-Count 'rest --method put *slots/pr-123/config/connectionstrings?*') -eq 1) "$($case.Name): must copy connection strings"
         Assert-True ((Get-Count 'webapp vnet-integration add *--slot pr-123*--skip-delegation-check*') -eq 1) "$($case.Name): must join the source subnet"
