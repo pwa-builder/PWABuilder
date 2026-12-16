@@ -14,6 +14,22 @@ namespace PWABuilder.MicrosoftStore.Tests;
 public sealed class PwaBuilderWrapperTests
 {
     /// <summary>
+    /// Verifies the modern package CLI receives the normalized app name.
+    /// </summary>
+    [Fact]
+    public void CreateCommandLineArgs_UsesValidatedAppName()
+    {
+        using var host = CreateHost();
+        var options = CreateOptions();
+        options.Name = " Example App ";
+        Assert.Empty(options.GetValidationErrors(new AppSettings { ImageGeneratorApiUrl = new Uri("https://example.com/images") }));
+
+        var args = host.Services.GetRequiredService<TestPwaBuilderWrapper>().GetArguments(options);
+
+        Assert.Contains("--display-name=\"Example App\"", args);
+    }
+
+    /// <summary>
     /// Verifies ordinary CLI options are retained without any deprecated Actions arguments.
     /// </summary>
     [Fact]
