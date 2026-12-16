@@ -10,6 +10,9 @@ using Microsoft.Extensions.DependencyInjection;
 using PWABuilder.MicrosoftStore.Common;
 using PWABuilder.MicrosoftStore.Models;
 using PWABuilder.MicrosoftStore.Services;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.PWABuilder.Common;
 
 namespace PWABuilder.MicrosoftStore;
 
@@ -65,6 +68,15 @@ public class Startup
         services.AddSingleton<IMsStorePackageStore>(provider => provider.GetRequiredService<CosmosDbService>());
         services.AddSingleton<SfEdgeClient>();
         services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IUsageAnalytics>(provider =>
+        {
+            var settings = provider.GetRequiredService<IOptions<AppSettings>>().Value;
+            return new CosmosUsageAnalytics(
+                string.IsNullOrWhiteSpace(settings.UsageCosmosEndpoint) ? settings.CosmosDbEndpoint : settings.UsageCosmosEndpoint,
+                string.IsNullOrWhiteSpace(settings.UsageCosmosDatabaseName) ? settings.CosmosDbDatabaseName : settings.UsageCosmosDatabaseName,
+                settings.CosmosDbUsageContainerName, settings.AzureManagedIdentityApplicationId ?? "",
+                "", provider.GetRequiredService<ILogger<CosmosUsageAnalytics>>(), TimeProvider.System);
+        });
         services.AddHostedService<StorePwaService>();
         services.AddTransient<Analytics>();
         services.AddSingleton<ZombieProcessKiller>();

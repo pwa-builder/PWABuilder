@@ -179,6 +179,7 @@ export type AndroidPackageOptions = {
      * Optional information to include with telemetry events fired during this package creation.
      */
     analyticsInfo?: {
+        visitorId?: string;
         platformId?: string | null;
         platformIdVersion?: string | null;
         correlationId?: string | null;

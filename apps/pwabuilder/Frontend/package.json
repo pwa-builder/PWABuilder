@@ -14,6 +14,8 @@
     "test:packaging-config": "node --test tests/packaging-configuration.test.mjs",
     "test:packaging-config:browser": "playwright test --config playwright.packaging.config.ts",
     "test:admin:unit": "node --test tests/support-admin.test.mjs",
+    "test:usage:unit": "node --test tests/usage-analytics.test.mjs",
+    "test:report:browser": "playwright test --config playwright.report.config.ts",
     "test:admin:browser": "playwright test --config playwright.admin.config.ts",
     "preinstall": "node ../../../scripts/setupDeps.js"
   },
@@ -90,6 +92,9 @@
     "serialize-javascript": "^7.0.3",
     "vite-plugin-pwa": {
       "vite": "$vite"
+    },
+    "workbox-build": {
+      "brace-expansion@^5.0.5": "5.0.12"
     }
   }
 }
