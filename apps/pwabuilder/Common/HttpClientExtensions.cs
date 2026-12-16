@@ -16,7 +16,7 @@ public static class HttpClientExtensions
     /// <exception cref="InvalidOperationException">The response was longer than the max size.</exception>
     public static async Task<string?> GetStringAsync(this HttpClient client, Uri requestUri, IEnumerable<string> accepts, long? maxSizeInBytes, CancellationToken cancelToken)
     {
-        var htmlFetchRequest = new HttpRequestMessage(HttpMethod.Get, requestUri);
+        using var htmlFetchRequest = new HttpRequestMessage(HttpMethod.Get, requestUri);
 
         // Add the accept header if provided.
         foreach (var acceptType in accepts)
@@ -25,7 +25,7 @@ public static class HttpClientExtensions
         }
 
         // Send it.
-        var htmlFetch = await client.SendAsync(htmlFetchRequest, HttpCompletionOption.ResponseHeadersRead, cancelToken);
+        using var htmlFetch = await client.SendAsync(htmlFetchRequest, HttpCompletionOption.ResponseHeadersRead, cancelToken);
 
         // We have a max size, so we need to check the content length.
         // First, ensure we've got success.
@@ -34,7 +34,7 @@ public static class HttpClientExtensions
         // Is it one of the types we expected? If not, punt.
         if (htmlFetch.Content.Headers.ContentType != null && !accepts.Contains(htmlFetch.Content.Headers.ContentType.MediaType))
         {
-            throw new Exception($"Attempted to fetch {requestUri} and it returned success, however, response content-type header {htmlFetch.Content.Headers.ContentType.MediaType} is not one of our expected types {string.Join(", ", accepts)}. {htmlFetch.Content.Headers.ContentType}");
+            throw new HttpRequestException($"Attempted to fetch {requestUri} and it returned success, however, response content-type header {htmlFetch.Content.Headers.ContentType.MediaType} is not one of our expected types {string.Join(", ", accepts)}. {htmlFetch.Content.Headers.ContentType}");
         }
 
         // If we didn't specify max size, just return the content.
@@ -47,7 +47,7 @@ public static class HttpClientExtensions
         var contentLength = htmlFetch.Content.Headers.ContentLength;
         if (contentLength.HasValue && contentLength.Value > maxSizeInBytes)
         {
-            throw new InvalidOperationException($"Attempted to fetch {requestUri}, but response content-length header says the response size ({contentLength.Value}) exceeds the maximum allowed size ({maxSizeInBytes.Value}).");
+            throw new ResourceTooLargeException(maxSizeInBytes.Value);
         }
 
         // Read in a string as a stream to ensure we don't exceed the max size.
@@ -64,7 +64,7 @@ public static class HttpClientExtensions
 
             if (totalBytes > maxSizeInBytes)
             {
-                throw new InvalidOperationException($"Attempted to fetch {requestUri}, but response size ({totalBytes}) exceeded the maximum allowed size ({maxSizeInBytes.Value}) during streaming.");
+                throw new ResourceTooLargeException(maxSizeInBytes.Value);
             }
 
             memoryStream.Write(buffer, 0, bytesRead);

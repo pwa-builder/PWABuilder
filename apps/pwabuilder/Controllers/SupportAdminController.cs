@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using PWABuilder.Models;
 using PWABuilder.Services;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace PWABuilder.Controllers;
 
@@ -40,6 +41,7 @@ public sealed class SupportAdminController : Controller
             analysisRequest = cursors.Read("analysis", Cursor("analysisCursor"), now);
             packageRequest = cursors.Read("package", Cursor("packageCursor"), now);
         }
+
         catch (ArgumentException)
         {
             return BadRequest(new { message = "Invalid or expired support cursor. Reload the dashboard." });
@@ -50,6 +52,28 @@ public sealed class SupportAdminController : Controller
             cursors.Write("analysis", analysisRequest, failedAnalyses.ContinuationToken),
             cursors.Write("package", packageRequest, failedPackages.ContinuationToken),
             cursors.WritePage("analysis", analysisRequest), cursors.WritePage("package", packageRequest)));
+    }
+
+    /// <summary>Returns cached aggregate usage independently of paginated support diagnostics.</summary>
+    [HttpGet("statistics")]
+    public async Task<IActionResult> Statistics([FromServices] IUsageStatistics usage,
+        [FromServices] IMemoryCache cache, CancellationToken cancellationToken)
+    {
+        Audit("statistics", "");
+        try
+        {
+            var statistics = await cache.GetOrCreateAsync("admin-usage-statistics", async entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5);
+                return await usage.GetStatisticsAsync(cancellationToken);
+            });
+            return Ok(statistics);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            logger.LogError(error, "Unable to read usage statistics.");
+            return StatusCode(503, new { message = "Usage statistics are temporarily unavailable." });
+        }
     }
 
     /// <summary>Rejects duplicate query values and distinguishes absent cursors from invalid empty cursors.</summary>

@@ -143,6 +143,7 @@ export function setupAnalytics() {
 }
 
 export type AnalyticsInfo = {
+    visitorId?: string;
     url: string;
     name: string;
     packageId: string;
