@@ -11,7 +11,7 @@ test("enqueue, status and download separate owner credentials from public suppor
     const origin = `http://127.0.0.1:${server.address().port}`;
     try {
         const enqueue = await fetch(`${origin}/enqueuePackageJob`, {
-            method: "POST", headers: { "Content-Type": "application/json" },
+            method: "POST", headers: { "Content-Type": "application/json", "x-pwabuilder-visitor-id": "550e8400-e29b-41d4-a716-446655440000" },
             body: JSON.stringify({ ...validOptions(), signingMode: "new", signing: {
                 alias: "private-alias", keyPassword: "private-key-password", storePassword: "private-store-password",
                 fullName: "Example Publisher", organization: "Example", organizationalUnit: "Engineering", countryCode: "US"
@@ -19,12 +19,15 @@ test("enqueue, status and download separate owner credentials from public suppor
         });
 
         assert.equal(enqueue.status, 200);
+        assert.equal(effects.usage.length, 0);
+        assert.equal(effects.enqueued.at(-1).analyticsInfo.visitorId, "550e8400-e29b-41d4-a716-446655440000");
         assert.equal(enqueue.headers.get("cache-control"), "no-store");
         const receipt = await enqueue.json();
         assert.ok(receipt.accessToken);
         const stored = effects.stored.get(receipt.id);
         assert.ok(!("packageOptions" in stored));
         const allPersisted = JSON.stringify([...effects.stored]);
+        assert.ok(!allPersisted.includes("550e8400-e29b-41d4-a716-446655440000"));
         for (const secret of ["private-key-password", "private-store-password", "private-alias", receipt.accessToken]) {
             assert.ok(!allPersisted.includes(secret));
         }
@@ -162,18 +165,20 @@ test("worker completion and terminal failure never persist signing inputs", asyn
             supportReference: terminal === "Completed" ? "dc217d3b-0855-46d5-84a8-582391213fa3" : "c9eccd6b-7a72-46c9-94ab-2cd76a6bde2f",
             pwaUrl: "https://example.com", analysisId: null, status: "InProgress",
             createdAt: new Date().toISOString(), retryCount: 2,
-            packageOptions: { ...validOptions(), signing: {
+            packageOptions: { ...validOptions(), analyticsInfo: { visitorId: "550e8400-e29b-41d4-a716-446655440000" }, signing: {
                 countryCode: "US", file: "data:application/octet-stream;base64,cHJpdmF0ZQ==",
                 keyPassword: "private-key-password", storePassword: "private-store-password", alias: "private-alias"
             } },
             uploadedBlobFileName: null, logs: [], errors: []
         };
         const logger = new PackageJobLogger(job);
+        const previousUsage = effects.usage.length;
         if (terminal === "Completed") {
             await processor.jobCompleted(job, "dummy.zip", logger);
         } else {
             await processor.retryJobOrMarkAsFailed(job, "private-key-password", logger);
         }
+        assert.equal(effects.usage.length, previousUsage + (terminal === "Completed" ? 1 : 0));
         const stored = effects.stored.get(job.id);
         const diagnostic = effects.stored.get(`package-diagnostics:${job.supportReference}`);
         assert.equal(stored.status, terminal);

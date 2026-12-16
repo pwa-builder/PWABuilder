@@ -100,6 +100,15 @@ namespace PWABuilder.MicrosoftStore.Models
         /// </summary>
         public string CosmosDbContainerName { get; set; } = string.Empty;
 
+        /// <summary>Shared usage container in the same Cosmos account and database as PWABuilder.</summary>
+        public string CosmosDbUsageContainerName { get; set; } = "usage";
+
+        /// <summary>Optional shared usage account override when package records use a different Cosmos account.</summary>
+        public string UsageCosmosEndpoint { get; set; } = string.Empty;
+
+        /// <summary>Optional shared usage database override when package records use a different database.</summary>
+        public string UsageCosmosDatabaseName { get; set; } = string.Empty;
+
         /// <summary>
         /// The Azure Managed Identity Application ID for user-assigned managed identity authentication. If null or empty, the system-assigned managed identity will be used.
         /// </summary>

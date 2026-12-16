@@ -7,6 +7,7 @@ import { redisService } from "./redisService.js";
 import { azureQueue, AzureQueueService } from "./azureQueueService.js";
 import { packageJobQueue } from "./packageJobQueue.js";
 import { savePackageJob } from "./package-job-store.js";
+import { recordGooglePlayUsage } from "./usage-analytics.js";
 
 /**
  * Processes Google Play packaging jobs one at a time. Multiple instances of this processor
@@ -153,6 +154,9 @@ export class PackageJobProcessor {
             jobLogger.info("Successfully uploaded package zip file", blobFileName);
             await savePackageJob(job);
             await packageJobQueue.recordProcessedJob(job.id);
+            if (!job.packageOptions.isMetaQuest) {
+                await recordGooglePlayUsage(job.packageOptions.analyticsInfo?.visitorId);
+            }
         } catch (completionError) {
             jobLogger.error("Error marking job as completed.", completionError);
             throw completionError;

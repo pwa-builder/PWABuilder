@@ -1,5 +1,6 @@
 using PWABuilder.Common;
 using StackExchange.Redis;
+using System.Text;
 
 namespace PWABuilder.Services;
 
@@ -38,20 +39,48 @@ public class WebStringCache
     /// <param name="logger">An optional logger to log the results to.</param>
     /// <param name="maxSizeInBytes">The maximum size of the resource to fetch
     /// <returns>The resource at the given URL.</returns>
-    public async Task<string?> GetOrFetchAsync(Uri url, IEnumerable<string> accepts, ILogger? logger, CancellationToken cancelToken, int maxSizeInBytes = defaultMaxSizeInBytes)
+    public Task<string?> GetOrFetchAsync(Uri url, IEnumerable<string> accepts, ILogger? logger, CancellationToken cancelToken, int maxSizeInBytes = defaultMaxSizeInBytes) =>
+        GetOrFetchCoreAsync(url, accepts, logger, cancelToken, maxSizeInBytes, throwOnFetchError: false);
+
+    /// <summary>Gets original resource content, enforcing the byte limit on cache hits and propagating fetch errors.</summary>
+    /// <param name="url">The resource URL.</param>
+    /// <param name="accepts">The accepted content types.</param>
+    /// <param name="logger">The logger for this operation.</param>
+    /// <param name="cancelToken">The request cancellation token.</param>
+    /// <param name="maxSizeInBytes">The maximum resource size in UTF-8 bytes.</param>
+    /// <returns>The original resource content.</returns>
+    public Task<string?> GetOrFetchOrThrowAsync(Uri url, IEnumerable<string> accepts, ILogger logger, CancellationToken cancelToken, int maxSizeInBytes) =>
+        GetOrFetchCoreAsync(url, accepts, logger, cancelToken, maxSizeInBytes, throwOnFetchError: true);
+
+    /// <summary>Shares cache lookup and storage while allowing strict callers to retain fetch failures.</summary>
+    private async Task<string?> GetOrFetchCoreAsync(Uri url, IEnumerable<string> accepts, ILogger? logger, CancellationToken cancelToken, int maxSizeInBytes, bool throwOnFetchError)
     {
+        if (throwOnFetchError)
+        {
+            cancelToken.ThrowIfCancellationRequested();
+        }
         var cacheKey = GetCacheKey(url, accepts);
         (logger ?? this.logger).LogInformation("Fetching from web string cache for {url} with cache key {cacheKey}", url, cacheKey);
         var cached = await redis.GetByIdAsync<string>(cacheKey);
         if (!string.IsNullOrWhiteSpace(cached))
         {
+            if (throwOnFetchError)
+            {
+                cancelToken.ThrowIfCancellationRequested();
+                if (Encoding.UTF8.GetByteCount(cached) > maxSizeInBytes)
+                {
+                    throw new ResourceTooLargeException(maxSizeInBytes);
+                }
+            }
             (logger ?? this.logger).LogInformation("Web string cache hit for {url} using cache key {cacheKey}", url, cacheKey);
             return cached;
         }
 
         // It's not in the cache. Fetch it and if fetch was successful, put it in the cache.\
         (logger ?? this.logger).LogInformation("Web string cache miss for {url} using cache key {cacheKey}. Fetching from the web.", url, cacheKey);
-        var webString = await TryFetchResourceAsync(url, accepts, maxSizeInBytes, logger ?? this.logger, cancelToken);
+        var webString = throwOnFetchError
+            ? await http.GetStringAsync(url, accepts, maxSizeInBytes, cancelToken)
+            : await TryFetchResourceAsync(url, accepts, maxSizeInBytes, logger ?? this.logger, cancelToken);
         if (webString != null)
         {
             await redis.SaveAsync(cacheKey, webString, cacheExpiration);

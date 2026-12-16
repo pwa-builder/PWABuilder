@@ -303,3 +303,18 @@ The classic package is used for compatibility with versions of Windows prior to 
 PWABuilder Microsoft Store packages include a sideloader app that allows users to test their PWA package locally before uploading to the Store.
 
 The source code for this sideloader app is located in the `/Sideloader` directory.
+
+## Anonymous usage analytics
+
+Successful Microsoft Store submission packages record a distinct anonymous-browser
+usage metric when `x-pwabuilder-visitor-id` contains a valid UUID. Developer/test
+packages and failures do not count. The raw identifier is transient and excluded
+from existing package telemetry serialization.
+
+Configure `AppSettings__CosmosDbUsageContainerName` (default `usage`) and, when the
+dashboard uses a different Cosmos account/database, `AppSettings__UsageCosmosEndpoint`
+and `AppSettings__UsageCosmosDatabaseName`. Otherwise the existing `CosmosDbEndpoint`
+and `CosmosDbDatabaseName` are used. Existing package storage settings are unchanged.
+The existing managed identity needs data-plane write access to this container.
+See [admin usage statistics deployment](../pwabuilder/readme.md#admin-usage-statistics)
+for the required shared `/id` container, TTL, indexing, permissions, and limitations.
