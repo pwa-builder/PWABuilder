@@ -10,6 +10,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using PWABuilder.MicrosoftStore.Services;
 using System.Threading;
+using Microsoft.PWABuilder.Common;
 
 namespace PWABuilder.MicrosoftStore.Controllers
 {
@@ -150,6 +151,8 @@ namespace PWABuilder.MicrosoftStore.Controllers
                 analyticsInfo.platformIdVersion = httpContext.Request.Headers.TryGetValue("platform-identifier-version", out var version) ? version.ToString() : null;
                 analyticsInfo.correlationId = httpContext.Request.Headers.TryGetValue("correlation-id", out var corrId) ? corrId.ToString() : null;
                 analyticsInfo.referrer = HttpContext.Request.Query.TryGetValue("ref", out var referrer) ? referrer.ToString() : null;
+                var visitor = httpContext.Request.Headers[UsageMetrics.VisitorHeader].ToString();
+                analyticsInfo.VisitorId = UsageMetrics.IsVisitor(visitor) ? visitor : null;
             }
 
             var appPackage = await packageCreator.CreateAppPackageAsync(options, analyticsInfo, cancelToken);

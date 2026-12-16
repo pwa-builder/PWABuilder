@@ -39,6 +39,8 @@ builder.Services.AddSingleton<IPuppeteerService, PuppeteerService>();
 builder.Services.AddTransient<TempDirectory>();
 builder.Services.AddTransient<IOSImageWriter>();
 builder.Services.AddTransient<IOSPackageCreator>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddMemoryCache();
 if (builder.Environment.IsDevelopment())
 {
     // In development, we use an in-memory queue for analysis jobs and store package jobs. This prevents issues around using Azure Managed Identity authentication locally.
@@ -52,6 +54,9 @@ if (builder.Environment.IsDevelopment())
 
     // In development, we use an in-memory blob storage service.
     builder.Services.AddSingleton<IBlobStorageService, InMemoryBlobStorageService>();
+    builder.Services.AddSingleton<InMemoryUsageAnalytics>();
+    builder.Services.AddSingleton<IUsageAnalytics>(services => services.GetRequiredService<InMemoryUsageAnalytics>());
+    builder.Services.AddSingleton<IUsageStatistics>(services => services.GetRequiredService<InMemoryUsageAnalytics>());
 }
 else
 {
@@ -66,6 +71,16 @@ else
 
     // In production, we use Azure Storage for blob storage.
     builder.Services.AddSingleton<IBlobStorageService, AzureStorageService>();
+    builder.Services.AddSingleton(services =>
+    {
+        var settings = services.GetRequiredService<IOptions<AppSettings>>().Value;
+        return new CosmosUsageAnalytics(settings.AzureCosmosAccountEndpoint, settings.AzureCosmosDatabaseName,
+            settings.AzureCosmosUsageContainerName, settings.AzureManagedIdentityApplicationId,
+            settings.AzureCosmosLocalConnectionString, services.GetRequiredService<ILogger<CosmosUsageAnalytics>>(),
+            services.GetRequiredService<TimeProvider>());
+    });
+    builder.Services.AddSingleton<IUsageAnalytics>(services => services.GetRequiredService<CosmosUsageAnalytics>());
+    builder.Services.AddSingleton<IUsageStatistics, CosmosUsageStatistics>();
 }
 builder.Services.AddSingleton<WebStringCache>();
 builder.Services.AddHostedService<AnalysisJobProcessor>();
