@@ -35,6 +35,8 @@ export class GooglePlayPackagingStatus extends LitElement {
     private jobTimeoutHandle = 0;
     private hasRecordedCompletion = false;
     private hasRecordedFailure = false;
+    private pollingTimedOut = false;
+    private pollGeneration = 0;
     private pollQueryErrorCount = 0; // Number of consecutive errors when querying for job status
     private deliveryDiagnostics: PackageDeliveryDiagnostics | null = null;
     private lastReportedStatus: GooglePlayPackageJob["status"] | null = null;
@@ -89,9 +91,7 @@ export class GooglePlayPackagingStatus extends LitElement {
     updated(changedProperties: PropertyValues<this>) {
         if (changedProperties.has("jobId") && this.jobId) {
             this.reportDelivery("page-opened");
-            const localJobId = this.jobId;
-            setTimeout(() => this.pollJob(localJobId), this.pollIntervalMs);
-            this.jobTimeoutHandle = window.setTimeout(() => this.jobTimedOut(), this.maxWaitTimeMs);
+            this.startPolling(this.jobId);
         }
 
         // If the logs changed, scroll to the bottom of the textarea to see the latest.
@@ -128,6 +128,14 @@ export class GooglePlayPackagingStatus extends LitElement {
         }
 
         if (this.hasFailed) {
+            if (this.pollingTimedOut) {
+                return html`
+                    <h2 class="page-title">
+                        <wa-icon name="exclamation-octagon"></wa-icon>
+                        Unable to check Google Play package status
+                    </h2>
+                `;
+            }
             const failureTitle = this.hasForbiddenAnalysisFailure() ? "Your web host is blocking PWABuilder" : "Unable to create Google Play package";
             return html`
                 <h2 class="page-title">
@@ -221,9 +229,13 @@ export class GooglePlayPackagingStatus extends LitElement {
             const retryDownloadButton = this.hasDownloadFailed
                 ? html`<wa-button variant="brand" ?loading="${this.isDownloading}" ?disabled="${this.isDownloading}" @click="${this.retryDownload}">Retry download</wa-button>`
                 : html``;
+            const retryStatusButton = this.pollingTimedOut
+                ? html`<wa-button variant="brand" @click="${this.retryStatus}">Check status again</wa-button>`
+                : html``;
             return html`
                 <div class="card-footer" slot="footer">
                     ${retryDownloadButton}
+                    ${retryStatusButton}
                     <wa-button @click="${this.retryJob}">Create a new package</wa-button>
                     <wa-button target="_blank" href="https://github.com/pwa-builder/PWABuilder/issues/new?&labels=bug%20%3Abug%3A,android-platform&title=${title}&body=${body}">Report a bug</wa-button>
                 </div>
@@ -245,22 +257,41 @@ export class GooglePlayPackagingStatus extends LitElement {
         return html`<span class="${logClass}">${log}</span>`;
     }
 
-    private async pollJob(jobId: string): Promise<void> {
-        if (this.hasFailed) return;
+    private startPolling(jobId: string): void {
+        clearTimeout(this.jobTimeoutHandle);
+        this.pollingTimedOut = false;
+        this.hasFailed = false;
+        this.pollQueryErrorCount = 0;
+        const generation = ++this.pollGeneration;
+        setTimeout(() => this.pollJob(jobId, generation), this.pollIntervalMs);
+        this.jobTimeoutHandle = window.setTimeout(() => {
+            if (generation === this.pollGeneration) this.jobTimedOut();
+        }, this.maxWaitTimeMs);
+    }
+
+    private retryStatus(): void {
+        if (this.jobId && this.pollingTimedOut) {
+            this.logs = this.logs.filter(log => log !== "[error] Timed out waiting for Google Play packaging job to complete.");
+            this.startPolling(this.jobId);
+        }
+    }
+
+    private async pollJob(jobId: string, generation = this.pollGeneration): Promise<void> {
+        if (this.hasFailed || this.pollingTimedOut || this.jobId !== jobId || generation !== this.pollGeneration) return;
 
         let job: GooglePlayPackageJob;
         try {
             job = await getGooglePlayPackageJob(jobId);
-            if (this.hasFailed) return;
+            if (this.hasFailed || this.pollingTimedOut || this.jobId !== jobId || generation !== this.pollGeneration) return;
             this.pollQueryErrorCount = 0; // Reset on successful query
             this.job = job;
         } catch (error) {
-            if (this.hasFailed) return;
+            if (this.hasFailed || this.pollingTimedOut || this.jobId !== jobId || generation !== this.pollGeneration) return;
             this.reportDelivery("poll-failed", packageFailureDetails(error));
             if (this.pollQueryErrorCount < 1 || this.shouldRetryPollError(error)) {
                 this.pollQueryErrorCount++;
                 this.reportDelivery("poll-retry", { attempt: this.pollQueryErrorCount });
-                setTimeout(() => this.pollJob(jobId), this.pollQueryRetryDelayMs);
+                setTimeout(() => this.pollJob(jobId, generation), this.pollQueryRetryDelayMs);
             } else {
                 this.pollJobFailed(error);
             }
@@ -279,20 +310,14 @@ export class GooglePlayPackagingStatus extends LitElement {
             this.jobFailed(job);
         } else {
             // Otherwise, it's queued or processing. Poll again after a delay.
-            setTimeout(() => this.pollJob(jobId), this.pollIntervalMs);
+            setTimeout(() => this.pollJob(jobId, generation), this.pollIntervalMs);
         }
     }
 
     private shouldRetryPollError(error: unknown): boolean {
-        if (!(error instanceof PackageRequestError) || error.phase === "authorization") {
-            return false;
-        }
-
-        if (error.phase !== "response" || error.status === undefined) {
-            return true;
-        }
-
-        return error.status === 408 || error.status === 429 || error.status >= 500;
+        return error instanceof PackageRequestError
+            && (error.phase === "configuration" || error.phase === "request")
+            && error.errorName === "TypeError";
     }
 
     private async jobCompleted(job: GooglePlayPackageJob): Promise<void> {
@@ -369,6 +394,7 @@ export class GooglePlayPackagingStatus extends LitElement {
     }
 
     private jobTimedOut(): void {
+        this.pollingTimedOut = true;
         this.reportDelivery("poll-timeout");
         this.appendLog("[error] Timed out waiting for Google Play packaging job to complete.");
         this.hasFailed = true;
