@@ -315,9 +315,17 @@ export class GooglePlayPackagingStatus extends LitElement {
     }
 
     private shouldRetryPollError(error: unknown): boolean {
-        return error instanceof PackageRequestError
-            && (error.phase === "configuration" || error.phase === "request")
-            && error.errorName === "TypeError";
+        if (!(error instanceof PackageRequestError)) {
+            return false;
+        }
+        if (error.phase === "configuration") {
+            return true;
+        }
+        const transientStatus = error.status === 408
+            || error.status === 429
+            || (error.status !== undefined && error.status >= 500 && error.status <= 599);
+        return (error.phase === "request" || error.phase === "response" || error.phase === "body")
+            && (error.errorName === "TypeError" || transientStatus);
     }
 
     private async jobCompleted(job: GooglePlayPackageJob): Promise<void> {

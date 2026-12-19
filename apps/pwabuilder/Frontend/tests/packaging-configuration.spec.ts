@@ -223,7 +223,7 @@ test('polling diagnostics include phase and page lifecycle context before downlo
       events.push(...route.request().postDataJSON());
       await route.fulfill({ status: 204, headers });
     } else {
-      await route.fulfill({ status: 503, headers });
+      await route.fulfill({ status: 403, headers });
     }
   });
   await page.goto('/packaging-test');
@@ -243,7 +243,7 @@ test('polling diagnostics include phase and page lifecycle context before downlo
     window.dispatchEvent(new Event('pagehide'));
   });
   await expect.poll(() => events.map(event => event.event)).toContain('page-left');
-  expect(events.some(event => event.event === 'poll-failed' && event.status === 503 && event.phase === 'response')).toBe(true);
+  expect(events.some(event => event.event === 'poll-failed' && event.status === 403 && event.phase === 'response')).toBe(true);
   expect(events.some(event => event.event === 'poll-stopped')).toBe(true);
   expect(events.some(event => event.event === 'offline')).toBe(true);
   expect(events.some(event => event.event === 'client-error' && event.errorName === 'TypeError')).toBe(true);
@@ -307,6 +307,100 @@ test('polling recovers after consecutive configuration network failures', async 
   ).length).toBe(2);
   expect(events.some(event => event.event === 'poll-stopped')).toBe(false);
   expect(statusRequests).toBe(2);
+});
+
+test('polling recovers after repeated configuration HTTP failures', async ({ page }) => {
+  let configRequests = 0;
+  let statusRequests = 0;
+  await page.route('**/packaging-test', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><html lang="en"><title>Packaging test</title><body></body></html>'
+  }));
+  await page.route('**/api/packaging/config', async route => {
+    configRequests++;
+    await route.fulfill({
+      status: configRequests <= 2 ? 503 : 200,
+      json: { androidPackageGeneratorUrl: 'https://pwabuilder-cloudapk.azurewebsites.net' },
+    });
+  });
+  await page.route('https://pwabuilder-cloudapk.azurewebsites.net/**', async route => {
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'OPTIONS' || path === '/packageJobDiagnostics') {
+      await route.fulfill({ status: 204, headers });
+    } else if (path === '/getPackageJob') {
+      statusRequests++;
+      await route.fulfill({ headers, json: {
+        id: 'googleplaypackagejob:example.com:config-http-recovery',
+        supportReference: null, pwaUrl: 'https://example.com', analysisId: null,
+        status: 'Completed', createdAt: new Date().toISOString(),
+        retryCount: 0, name: 'Example', logs: [], errors: [], downloadAvailable: true,
+      } });
+    } else if (path === '/downloadPackageZip') {
+      await route.fulfill({ headers, contentType: 'application/zip', body: 'zip' });
+    } else {
+      throw new Error(`Unexpected packaging request: ${path}`);
+    }
+  });
+  await page.goto('/packaging-test');
+  await page.evaluate(async () => {
+    localStorage.setItem('package-owner:googleplaypackagejob:example.com:config-http-recovery', 'a'.repeat(43));
+    const modulePath = '/src/script/pages/google-play-packaging-status.ts';
+    await import(/* @vite-ignore */ modulePath);
+    const element = document.createElement('google-play-packaging-status');
+    Reflect.set(element, 'pollIntervalMs', 10);
+    Reflect.set(element, 'pollQueryRetryDelayMs', 10);
+    Reflect.set(element, 'jobId', 'googleplaypackagejob:example.com:config-http-recovery');
+    document.body.append(element);
+  });
+  await expect(page.getByText('Package created successfully', { exact: true })).toBeVisible({ timeout: 5000 });
+  expect(configRequests).toBeGreaterThanOrEqual(3);
+  expect(statusRequests).toBe(1);
+});
+
+test('polling recovers after repeated status HTTP failures', async ({ page }) => {
+  let statusRequests = 0;
+  await page.route('**/packaging-test', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><html lang="en"><title>Packaging test</title><body></body></html>'
+  }));
+  await page.route('**/api/packaging/config', route => route.fulfill({
+    json: { androidPackageGeneratorUrl: 'https://pwabuilder-cloudapk.azurewebsites.net' }
+  }));
+  await page.route('https://pwabuilder-cloudapk.azurewebsites.net/**', async route => {
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'OPTIONS' || path === '/packageJobDiagnostics') {
+      await route.fulfill({ status: 204, headers });
+    } else if (path === '/getPackageJob') {
+      statusRequests++;
+      if (statusRequests <= 2) {
+        await route.fulfill({ status: 503, headers });
+      } else {
+        await route.fulfill({ headers, json: {
+          id: 'googleplaypackagejob:example.com:status-http-recovery',
+          supportReference: null, pwaUrl: 'https://example.com', analysisId: null,
+          status: 'Completed', createdAt: new Date().toISOString(),
+          retryCount: 0, name: 'Example', logs: [], errors: [], downloadAvailable: true,
+        } });
+      }
+    } else if (path === '/downloadPackageZip') {
+      await route.fulfill({ headers, contentType: 'application/zip', body: 'zip' });
+    } else {
+      throw new Error(`Unexpected packaging request: ${path}`);
+    }
+  });
+  await page.goto('/packaging-test');
+  await page.evaluate(async () => {
+    const modulePath = '/src/script/pages/google-play-packaging-status.ts';
+    await import(/* @vite-ignore */ modulePath);
+    const element = document.createElement('google-play-packaging-status');
+    Reflect.set(element, 'pollIntervalMs', 10);
+    Reflect.set(element, 'pollQueryRetryDelayMs', 10);
+    Reflect.set(element, 'jobId', 'googleplaypackagejob:example.com:status-http-recovery');
+    localStorage.setItem('package-owner:googleplaypackagejob:example.com:status-http-recovery', 'a'.repeat(43));
+    document.body.append(element);
+  });
+  await expect(page.getByText('Package created successfully', { exact: true })).toBeVisible({ timeout: 5000 });
+  expect(statusRequests).toBe(3);
 });
 
 test('polling stops retrying configuration failures at the deadline', async ({ page }) => {
