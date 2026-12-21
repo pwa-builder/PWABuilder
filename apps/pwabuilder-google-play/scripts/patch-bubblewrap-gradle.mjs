@@ -3,8 +3,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Bubblewrap 1.27.0 interpolates request data into executable Groovy. Keep this
-// local patch until upstream encodes these sinks; dependency changes must be reviewed.
+// Bubblewrap 1.27.0 needs local Gradle-injection and Android Browser Helper 2.7.4
+// manifest fixes until upstream addresses them; dependency changes must be reviewed.
 // Single-quoted Groovy literals deliberately avoid GString (${...}) interpolation.
 const stringLiteralFunction = String.raw`function gradleString(value) {
     if (typeof value !== 'string') {
@@ -69,6 +69,40 @@ const patches = [
         ],
     },
     {
+        path: 'template_project/app/src/main/AndroidManifest.xml',
+        sha256: '874966d8a43f783997bde8f313e3492db4af0169fcbde9f3e89017fcdc87abc4',
+        replacements: [[
+`        <% if (enableSiteSettingsShortcut) { %>
+            <activity android:name="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
+                android:exported="false"
+                android:enabled="true"
+                android:excludeFromRecents="true">
+                <meta-data
+                    android:name="android.support.customtabs.trusted.MANAGE_SPACE_URL"
+                    android:value="@string/launchUrl" />
+                <intent-filter>
+                    <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                    <category android:name="android.intent.category.DEFAULT" />
+                </intent-filter>
+            </activity>
+        <% } %>`,
+`        <activity android:name="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
+            android:exported="false"
+            android:enabled="true"
+            android:excludeFromRecents="true">
+            <% if (enableSiteSettingsShortcut) { %>
+                <meta-data
+                    android:name="android.support.customtabs.trusted.MANAGE_SPACE_URL"
+                    android:value="@string/launchUrl" />
+                <intent-filter>
+                    <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                    <category android:name="android.intent.category.DEFAULT" />
+                </intent-filter>
+            <% } %>
+        </activity>`,
+        ]],
+    },
+    {
         path: 'dist/lib/ShortcutInfo.js',
         sha256: '1eed841c96aff06887910aed04e3c2b59c970555f6a5a7bf1c6d81002855ca9a',
         replacements: [
@@ -106,7 +140,7 @@ export async function patchBubblewrapGradle(
 ) {
     const packageJson = JSON.parse(await readFile(new URL('package.json', coreDirectory), 'utf8'));
     if (packageJson.version !== '1.27.0') {
-        throw new Error('Review the Gradle security patch for this Bubblewrap version');
+        throw new Error('Review the Bubblewrap patches for this version');
     }
 
     // Validate every file before writing anything, and accept only pristine or fully patched files.

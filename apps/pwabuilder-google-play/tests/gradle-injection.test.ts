@@ -42,6 +42,24 @@ async function renderGradle(twaManifest: TwaManifest): Promise<string> {
     }
 }
 
+async function renderAndroidManifest(twaManifest: TwaManifest): Promise<string> {
+    const directory = await mkdtemp(join(tmpdir(), 'cloudapk-manifest-test-'));
+    try {
+        const generator = new TwaGenerator();
+        const source = fileURLToPath(new URL(
+            '../node_modules/@bubblewrap/core/template_project/app/src/main/AndroidManifest.xml', import.meta.url));
+        const target = join(directory, 'AndroidManifest.xml');
+        await generator['applyTemplate'](source, target, {
+            ...twaManifest,
+            ...new FeatureManager(twaManifest),
+            shareTargetIntentFilter: TwaGenerator['generateShareTargetIntentFilter'](twaManifest),
+        });
+        return await readFile(target, 'utf8');
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+}
+
 function assertStringLiteral(source: string, prefix: string, expected: string): void {
     const line = source.split('\n').map(value => value.trim()).find(value => value.startsWith(prefix));
     assert.ok(line, `Missing ${prefix}`);
@@ -212,6 +230,29 @@ test('generated Gradle uses androidbrowserhelper 2.7.4 for stable and alpha depe
             /^\s*implementation 'com\.google\.androidbrowserhelper:androidbrowserhelper:2\.7\.4'\s*$/mu,
         );
     }
+});
+
+test('manifest keeps the site settings activity declared when its shortcut is disabled', async () => {
+    const twa = manifest();
+    twa.enableSiteSettingsShortcut = false;
+    const source = await renderAndroidManifest(twa);
+    const activity = /<activity android:name="com\.google\.androidbrowserhelper\.trusted\.ManageDataLauncherActivity"[\s\S]*?<\/activity>/u.exec(source)?.[0];
+
+    assert.ok(activity, 'ManageDataLauncherActivity must be declared for Bubblewrap 1.27.0');
+    assert.doesNotMatch(activity, /MANAGE_SPACE_URL|APPLICATION_PREFERENCES/u);
+    assert.doesNotMatch(source, /android:manageSpaceActivity="com\.google\.androidbrowserhelper\.trusted\.ManageDataLauncherActivity"/u);
+});
+
+test('manifest keeps site settings metadata and shortcut when enabled', async () => {
+    const twa = manifest();
+    twa.enableSiteSettingsShortcut = true;
+    const source = await renderAndroidManifest(twa);
+    const activity = /<activity android:name="com\.google\.androidbrowserhelper\.trusted\.ManageDataLauncherActivity"[\s\S]*?<\/activity>/u.exec(source)?.[0];
+
+    assert.ok(activity);
+    assert.match(activity, /android.support.customtabs.trusted.MANAGE_SPACE_URL/u);
+    assert.match(activity, /android.intent.action.APPLICATION_PREFERENCES/u);
+    assert.match(source, /android:manageSpaceActivity="com\.google\.androidbrowserhelper\.trusted\.ManageDataLauncherActivity"/u);
 });
 
 test('installed Gradle template emits literal strings for every string injection sink', async () => {
