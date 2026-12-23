@@ -36,6 +36,7 @@ export class GooglePlayPackagingStatus extends LitElement {
     private hasRecordedCompletion = false;
     private hasRecordedFailure = false;
     private pollQueryErrorCount = 0; // Number of consecutive errors when querying for job status
+    private pollingTimedOut = false;
     private deliveryDiagnostics: PackageDeliveryDiagnostics | null = null;
     private lastReportedStatus: GooglePlayPackageJob["status"] | null = null;
     private downloadAttempt = 0;
@@ -246,15 +247,21 @@ export class GooglePlayPackagingStatus extends LitElement {
     }
 
     private async pollJob(jobId: string): Promise<void> {
+        if (this.pollingTimedOut) return;
+
         let job: GooglePlayPackageJob;
         try {
             job = await getGooglePlayPackageJob(jobId);
+            if (this.pollingTimedOut) return;
             this.pollQueryErrorCount = 0; // Reset on successful query
             this.job = job;
         } catch (error) {
+            if (this.pollingTimedOut) return;
             this.reportDelivery("poll-failed", packageFailureDetails(error));
-            if (this.pollQueryErrorCount < 1) {
-                // First failure: wait 10 seconds and try again before showing the error.
+            const isNetworkError = error instanceof PackageRequestError
+                && (error.phase === "request" || error.phase === "configuration" || error.phase === "body")
+                && error.errorName === "TypeError";
+            if (isNetworkError || this.pollQueryErrorCount < 1) {
                 this.pollQueryErrorCount++;
                 this.reportDelivery("poll-retry");
                 setTimeout(() => this.pollJob(jobId), this.pollQueryRetryDelayMs);
@@ -354,6 +361,7 @@ export class GooglePlayPackagingStatus extends LitElement {
     }
 
     private jobTimedOut(): void {
+        this.pollingTimedOut = true;
         this.reportDelivery("poll-timeout");
         this.appendLog("[error] Timed out waiting for Google Play packaging job to complete.");
         this.hasFailed = true;
