@@ -1,7 +1,7 @@
 import { html, LitElement, PropertyValues, TemplateResult } from "lit";
 import { customElement, property, state } from 'lit/decorators.js';
 import "../components/app-header";
-import { downloadGooglePlayPackageZip, getGooglePlayPackageJob } from "../services/publish/android-publish";
+import { downloadGooglePlayPackageDirectly, downloadGooglePlayPackageZip, getGooglePlayPackageJob } from "../services/publish/android-publish";
 import { GooglePlayPackageJob } from "../models/google-play-package-job";
 import { googlePlayPackagingStatusStyles } from "./google-play-packaging-status.styles";
 import { AnalyticsBehavior, recordProcessStep } from "@pwabuilder/site-analytics";
@@ -219,7 +219,10 @@ export class GooglePlayPackagingStatus extends LitElement {
             }
             // The package was built successfully, so let the user retry just the download rather than rebuilding.
             const retryDownloadButton = this.hasDownloadFailed
-                ? html`<wa-button variant="brand" ?loading="${this.isDownloading}" ?disabled="${this.isDownloading}" @click="${this.retryDownload}">Retry download</wa-button>`
+                ? html`
+                    <wa-button variant="brand" ?loading="${this.isDownloading}" ?disabled="${this.isDownloading}" @click="${this.retryDownload}">Retry download</wa-button>
+                    <wa-button ?disabled="${this.isDownloading}" @click="${this.downloadDirectly}">Download directly</wa-button>
+                `
                 : html``;
             return html`
                 <div class="card-footer" slot="footer">
@@ -353,6 +356,27 @@ export class GooglePlayPackagingStatus extends LitElement {
         await this.downloadPackage(this.job);
     }
 
+    private async downloadDirectly(): Promise<void> {
+        if (!this.job || this.isDownloading) {
+            return;
+        }
+
+        this.isDownloading = true;
+        const attempt = ++this.downloadAttempt;
+        this.reportDelivery("download-started", { attempt, phase: "handoff" });
+        try {
+            await downloadGooglePlayPackageDirectly(this.job.id);
+            // Native downloads have no observable body-read or saved-file result. Keep recovery controls available.
+            this.reportDelivery("download-handoff", { attempt, phase: "handoff" });
+            this.appendLog("Direct download requested. Check your browser's Downloads. If it did not start, try again and allow downloads or pop-ups for this site.");
+        } catch (error) {
+            this.reportDelivery("download-failed", { attempt, phase: "handoff", ...packageFailureDetails(error) });
+            this.downloadFailed(this.job, error);
+        } finally {
+            this.isDownloading = false;
+        }
+    }
+
     private jobTimedOut(): void {
         this.reportDelivery("poll-timeout");
         this.appendLog("[error] Timed out waiting for Google Play packaging job to complete.");
@@ -379,7 +403,7 @@ export class GooglePlayPackagingStatus extends LitElement {
 
     private downloadFailed(job: GooglePlayPackageJob, error: any): void {
         this.appendLog(`[error] Error downloading Google Play package: ${error}`);
-        this.appendLog("Your package was created successfully. Click Retry download to try again. If the download keeps failing, check whether antivirus, a firewall, a proxy, or a browser extension is blocking ZIP downloads.");
+        this.appendLog("Your package was created successfully. Click Retry download to try again, or Download directly to let your browser handle the ZIP without reading it into this page. If the download keeps failing, check whether antivirus, a firewall, a proxy, or a browser extension is blocking ZIP downloads.");
         this.hasDownloadFailed = true;
         this.hasFailed = true;
         this.trackPackageFailure(error);

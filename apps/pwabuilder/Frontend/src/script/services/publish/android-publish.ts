@@ -85,19 +85,52 @@ export async function downloadGooglePlayPackageZip(jobId: string): Promise<Blob>
     }
 }
 
-async function fetchPackageResource(jobId: string, resource: "getPackageJob" | "downloadPackageZip"): Promise<Response> {
-    let phase: "configuration" | "authorization" | "request" = "configuration";
+/**
+ * Hands a download to the browser without buffering the ZIP in JavaScript.
+ * The owner credential is sent only in the POST body, never in a download URL.
+ */
+export async function downloadGooglePlayPackageDirectly(jobId: string): Promise<void> {
+    const { url, authorization } = await getPackageResourceRequest(jobId, "downloadPackageZip");
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = url;
+    form.target = "_blank";
+    form.setAttribute("rel", "noopener noreferrer");
+    const credential = document.createElement("input");
+    credential.type = "hidden";
+    credential.name = "authorization";
+    credential.value = authorization;
+    form.append(credential);
+    document.body.append(form);
+    try {
+        form.submit();
+    } finally {
+        form.remove();
+    }
+}
+
+async function getPackageResourceRequest(jobId: string, resource: "getPackageJob" | "downloadPackageZip"): Promise<{ url: string; authorization: string }> {
+    let phase: "configuration" | "authorization" = "configuration";
     try {
         const serviceUrl = await getAndroidServiceUrl(import.meta.env.DEV);
         phase = "authorization";
         const authorization = getPackageAuthorization(jobId, localStorage);
-        phase = "request";
-        return await fetch(`${serviceUrl}/${resource}?id=${encodeURIComponent(jobId)}`, {
+        return { url: `${serviceUrl}/${resource}?id=${encodeURIComponent(jobId)}`, authorization };
+    } catch (error) {
+        throw new PackageRequestError(phase, error instanceof Error ? error.message : "Package request failed.", undefined,
+            error instanceof Error ? error.name : "Other");
+    }
+}
+
+async function fetchPackageResource(jobId: string, resource: "getPackageJob" | "downloadPackageZip"): Promise<Response> {
+    const { url, authorization } = await getPackageResourceRequest(jobId, resource);
+    try {
+        return await fetch(url, {
             headers: { Authorization: authorization },
             cache: "no-store"
         });
     } catch (error) {
-        throw new PackageRequestError(phase, error instanceof Error ? error.message : "Package request failed.", undefined,
+        throw new PackageRequestError("request", error instanceof Error ? error.message : "Package request failed.", undefined,
             error instanceof Error ? error.name : "Other");
     }
 }
