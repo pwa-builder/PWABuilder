@@ -1,17 +1,47 @@
 import { Download, expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { createServer, IncomingHttpHeaders, Server } from 'node:http';
 
-const service = 'https://pwabuilder-cloudapk.azurewebsites.net';
+const service = 'http://localhost:5858';
 const jobId = 'googleplaypackagejob:example.com:delivery-recovery';
 const token = 'a'.repeat(43);
+let downloadServer: Server | undefined;
 
 test.use({ launchOptions: { ignoreDefaultArgs: ['--disable-popup-blocking'] } });
+test.afterEach(async () => {
+  if (downloadServer?.listening) {
+    downloadServer.closeAllConnections();
+    await new Promise<void>((resolve, reject) => downloadServer!.close(error => error ? reject(error) : resolve()));
+  }
+});
 
 test('four HTTP 200 body failures can recover through a native browser download', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const events: Record<string, unknown>[] = [];
-  let nativeRequests = 0;
+  const nativeRequests: { method: string | undefined; url: URL; headers: IncomingHttpHeaders; body: string }[] = [];
   let delayConfiguration = false;
+  // Use a real attachment response: WebKit's intercepted responses omit download completion events.
+  downloadServer = createServer((request, response) => {
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => body += chunk);
+    request.on('end', () => {
+      const url = new URL(request.url || '/', service);
+      if (url.pathname === '/downloadPackageZip') {
+        nativeRequests.push({ method: request.method, url, headers: request.headers, body });
+        response.writeHead(200, {
+          'content-disposition': 'attachment; filename="example.zip"',
+          'cache-control': 'no-store', 'content-type': 'application/zip',
+        }).end('synthetic zip bytes');
+      } else {
+        response.writeHead(404).end();
+      }
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    downloadServer!.once('error', reject);
+    downloadServer!.listen(5858, '127.0.0.1', resolve);
+  });
   await page.route('**/packaging-test', route => route.fulfill({
     contentType: 'text/html', body: '<!doctype html><html lang="en"><title>Packaging test</title><body></body></html>'
   }));
@@ -19,30 +49,16 @@ test('four HTTP 200 body failures can recover through a native browser download'
     if (delayConfiguration) await new Promise(resolve => setTimeout(resolve, 6000));
     await route.fulfill({ json: { androidPackageGeneratorUrl: service } });
   });
-  await page.context().route(`${service}/**`, async route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
-    if (request.method() === 'OPTIONS') {
-      await route.fulfill({ status: 204, headers });
-    } else if (url.pathname === '/packageJobDiagnostics') {
-      events.push(...request.postDataJSON());
-      await route.fulfill({ status: 204, headers });
-    } else if (url.pathname === '/downloadPackageZip') {
-      nativeRequests++;
+  await page.route(`${service}/packageJobDiagnostics**`, async route => {
+    if (route.request().method() !== 'OPTIONS') events.push(...route.request().postDataJSON());
+    await route.fulfill({
+      status: 204,
+      headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' },
+    });
+  });
+  page.context().on('request', request => {
+    if (new URL(request.url()).pathname === '/downloadPackageZip') {
       expect(request.isNavigationRequest()).toBe(true);
-      expect(request.method()).toBe('POST');
-      expect(url.searchParams.get('id')).toBe(jobId);
-      expect(url.searchParams.has('authorization')).toBe(false);
-      expect(request.url()).not.toContain(token);
-      expect(request.headers().referer).toBeUndefined();
-      expect(new URLSearchParams(request.postData() || '').get('authorization')).toBe(`Bearer ${token}`);
-      await route.fulfill({
-        headers: { 'content-disposition': 'attachment; filename="example.zip"', 'cache-control': 'no-store' },
-        contentType: 'application/zip', body: 'synthetic zip bytes'
-      });
-    } else {
-      throw new Error(`Unexpected packaging request: ${url.pathname}`);
     }
   });
   await page.goto('/packaging-test');
@@ -89,12 +105,18 @@ test('four HTTP 200 body failures can recover through a native browser download'
     page.context().on('page', popup => popup.once('download', resolve));
   });
   await page.getByRole('button', { name: 'Download directly', exact: true }).click();
-  await expect.poll(() => nativeRequests, { timeout: 15000 }).toBe(1);
+  await expect.poll(() => nativeRequests.length, { timeout: 15000 }).toBe(1);
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe('example.zip');
   expect(await download.failure()).toBeNull();
   expect(await readFile((await download.path())!, 'utf8')).toBe('synthetic zip bytes');
-  expect(nativeRequests).toBe(1);
+  const request = nativeRequests[0];
+  expect(request.method).toBe('POST');
+  expect(request.url.searchParams.get('id')).toBe(jobId);
+  expect(request.url.searchParams.has('authorization')).toBe(false);
+  expect(request.url.toString()).not.toContain(token);
+  expect(request.headers.referer).toBeUndefined();
+  expect(new URLSearchParams(request.body).get('authorization')).toBe(`Bearer ${token}`);
   expect(page.url()).toContain('/packaging-test');
   await expect.poll(() => events.filter(event => event.event === 'download-handoff').length).toBe(1);
   const handoff = events.find(event => event.event === 'download-handoff');
