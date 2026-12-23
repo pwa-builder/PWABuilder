@@ -120,6 +120,22 @@ authorizes access. Missing, wrong, expired, and legacy ID-only credentials are
 rejected. All job responses use `Cache-Control: no-store`. Access expires 72 hours
 after enqueue, including repeat downloads; progress updates do not renew it.
 
+If repeated Fetch/response-body reads fail, the status page offers **Download
+directly**, which submits a native browser `POST /downloadPackageZip?id=...`.
+This route alone also accepts a URL-encoded `authorization=Bearer <accessToken>`
+body, subject to the same owner check, completed-job check, and fixed expiry.
+The browser handles the streamed attachment without buffering the ZIP in the
+page. Credentials are never accepted from query parameters. Do not log this
+POST body, just as Authorization headers must not be logged. Deploy the CloudAPK
+route before the frontend that uses it.
+
+The native response opens separately so errors do not replace the status page.
+The page can observe submission, not whether the browser accepted or saved the
+file: it keeps retry controls available and asks users to check Downloads and
+browser download/pop-up permissions. Native handoff diagnostics have
+`phase=handoff` and no byte count or `download-body-read` event. Existing automatic
+and manual Fetch retries remain available.
+
 PWABuilder retains `package-owner:<id>` and `package-support:<id>` in local storage,
 never in a URL or public issue. New tabs and browser restarts in the same profile
 and origin can access the job until its fixed 72-hour server expiry. Different
