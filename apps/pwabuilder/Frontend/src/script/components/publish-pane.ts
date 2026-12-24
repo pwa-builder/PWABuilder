@@ -17,7 +17,7 @@ import './ios-form';
 import { AppPackageFormBase } from './app-package-form-base';
 import { PackageOptions } from '../utils/interfaces';
 import { getDataFromDB, setDataInDB } from '../utils/indexedDB';
-import { GooglePlayPackageError } from "../models/google-play-package-error";
+import { describeStoreError } from "../utils/store-package-error";
 import { enqueueGooglePlayPackageJob } from "../services/publish/android-publish";
 import { AndroidPackageOptions } from "../utils/android-validation";
 import { WindowsPackageOptions } from '../utils/win-validation';
@@ -330,51 +330,13 @@ export class PublishPane extends LitElement {
     // convey the error message to the user in a user friendly way
     // directs users towards FAQ
     renderErrorMessage(err: any) {
-        let response = err.response;
-        let stack_trace = `Running analysis on ${getURL()}\n`; // stored in copy st button
-        let title = ""; // first line of error message
-        let message = ""; // text that comes after error code in quick desc
-        let quick_desc = ""; // the quick description they get to read (searchable)
-        let hyperlinkText: string | null = null; // optional link rendered after the body
-        let hyperlinkUrl: string | null = null;
-
-
-        if (err.message === "Failed to fetch") {
-            title = err.message;
-            quick_desc = `We couldn't package your PWA for the store`;
-            hyperlinkText = "Open an issue on GitHub";
-            hyperlinkUrl = "https://github.com/pwa-builder/PWABuilder/issues/new/choose";
-            stack_trace += "No stack trace available";
-        }
-        else if (this.selectedStore === "Windows") {
-            let errString = err.stack;
-            stack_trace += errString.slice(
-                errString.indexOf(" at ") + 1
-            );
-            title = errString.split(",")[0]; // first line of error message
-            quick_desc = errString.slice(
-                errString.indexOf("Details:") + 8,
-                errString.indexOf(" at ")
-            ); // the quick description they get to read (searchable)
-
-        } else if (this.selectedStore === "Android") {
-            const googlePlayError = err as GooglePlayPackageError | null;
-            if (googlePlayError && googlePlayError.message) {
-                //showErrorToast(googlePlayError.message, googlePlayError.packageJob?.logs.join("\n") || googlePlayError.packageJob?.pwaUrl || "No Google Play package error details are available.");
-            }
-            title = googlePlayError?.message || "Error generating package";
-            stack_trace += (googlePlayError?.packageJob?.logs || []).join("\n");
-            message = (googlePlayError?.packageJob?.errors || []).join(", ");
-            quick_desc = googlePlayError?.packageJob?.errors[0] || message || title;
-        } else {
-            title = response.statusText;
-            stack_trace += err.stack;
-            quick_desc = `Status code: ${response.status}. ${response.stack_trace}`
-        }
+        // Read the error defensively so reporting a failure can never throw a second error. See
+        // describeStoreError for the per store handling.
+        const { title, quickDesc, stackTrace, hyperlinkText, hyperlinkUrl } = describeStoreError(err, this.selectedStore, getURL());
         // Show the error as a toast (rendered outside the publish pane) and close
         // the dialog so the message isn't hidden behind / overlapping the pane.
-        showToast({ title: title || "Error generating package", details: quick_desc, variant: "danger", icon: "exclamation-octagon", countdown: true, hyperlinkText, hyperlinkUrl });
-        console.error("Error generating package", { title, quick_desc, stack_trace });
+        showToast({ title: title || "Error generating package", details: quickDesc, variant: "danger", icon: "exclamation-octagon", countdown: true, hyperlinkText, hyperlinkUrl });
+        console.error("Error generating package", { title, quick_desc: quickDesc, stack_trace: stackTrace });
         this.closePane();
     }
 
