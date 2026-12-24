@@ -33,7 +33,7 @@ namespace PWABuilder.MicrosoftStore.Models
 
         public Uri? GetImageForScale(ImageScale scale, WebAppManifestContext webManifest)
         {
-            var relativeUri = scale switch
+            return scale switch
             {
                 ImageScale.X1 => Image,
                 ImageScale.X125 => Image125,
@@ -42,8 +42,6 @@ namespace PWABuilder.MicrosoftStore.Models
                 ImageScale.X400 => Image400,
                 _ => throw new NotSupportedException("Unknown image scale " + scale)
             };
-
-            return null;
         }
     }
 }
