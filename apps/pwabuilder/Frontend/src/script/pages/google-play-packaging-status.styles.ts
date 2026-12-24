@@ -48,6 +48,13 @@ export const googlePlayPackagingStatusStyles = css`
 		gap: 16px;
 	}
 
+	.failure-hint {
+		margin: 0 0 12px 0;
+		color: var(--wa-color-neutral-40, rgb(87, 96, 106));
+		font-size: 0.95em;
+		line-height: 1.4;
+	}
+
 	.pwa-header {
 		display: flex;
 		align-items: center;
