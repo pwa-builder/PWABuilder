@@ -196,6 +196,10 @@ Before enabling PR deployments, configure Azure and GitHub:
   app-wide sticky setting metadata and source/production values are unchanged.
   Configuration values are not printed or passed as command-line arguments;
   temporary request files are private on Linux and removed even after failure.
+* Google Play PR slots explicitly share `googleplay-package-jobs-nonprod` with
+  staging. Workers from staging or any PR slot can process each other's jobs
+  and access their signing inputs, so a successful package does not establish
+  which revision processed it.
 
 The web PR slot retains the preview slot's packaging endpoints. It does not
 automatically route to matching PR packager slots, and the existing Android

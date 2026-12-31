@@ -148,7 +148,9 @@ $deployCases = @(
     @{ Name = 'Head repo outside the trusted repo is skipped'; Expect = 'skip'; GitHub = @(@{ Status = 200; Body = (New-PrJson 123 'open' $sha 'someone/PWABuilder') }) }
     @{ Name = 'GitHub rate limit does not block a deploy'; Expect = 'create'; GitHub = @(@{ Status = 403; Body = '{}'; Headers = @{ 'x-ratelimit-remaining' = '0'; 'x-ratelimit-reset' = '99999999999' } }) }
     @{ Name = 'GitHub outage does not block a deploy'; Expect = 'create'; GitHub = @(@{ Throw = $true }) }
-    @{ Name = 'Google Play uses /ping and its own package job queue'; Expect = 'create'; App = 'gp' }
+    @{ Name = 'Google Play uses /ping and the nonproduction package job queue'; Expect = 'create'; App = 'gp' }
+    @{ Name = 'Google Play ignores a production queue override'; Expect = 'create'; App = 'gp'; Settings = @{ PACKAGE_JOB_QUEUE_NAME = 'googleplay-package-jobs-prod' } }
+    @{ Name = 'Google Play redeploy replaces an old isolated queue override'; Expect = 'update'; App = 'gp'; Slots = @('staging', 'pr-123'); Settings = @{ PACKAGE_JOB_QUEUE_NAME = 'googleplay-package-jobs-pr-123' } }
     @{ Name = 'Microsoft Store deploys the locked unique tag via windowsFxVersion'; Expect = 'create'; App = 'ms' }
     @{ Name = 'Fork PR is refused before any Azure call'; Expect = 'error'; Env = @{ SYSTEM_PULLREQUEST_ISFORK = 'True' }; NoAzure = $true }
     @{ Name = 'Missing fork flag is refused'; Expect = 'error'; Env = @{ SYSTEM_PULLREQUEST_ISFORK = '$(System.PullRequest.IsFork)' }; NoAzure = $true }
@@ -226,7 +228,7 @@ foreach ($case in $deployCases) {
         Assert-True ($settings.Count -eq 1 -and $settings[0].Body.properties.KeepMe -ceq 'a "quoted" value & more') "$($case.Name): must copy app settings intact"
         Assert-True ($settings[0].Body.properties.AppSettings__AzureManagedIdentityApplicationId -ceq 'pull-client') "$($case.Name): must fill an empty runtime identity"
         $queueSettings = @('AppSettings__AnalysisJobQueueName', 'PACKAGE_JOB_QUEUE_NAME')
-        $expectedQueue = @{ 'pwabuilder' = @('AppSettings__AnalysisJobQueueName', 'analysis-jobs-staging'); 'pwabuilder-cloudapk' = @('PACKAGE_JOB_QUEUE_NAME', 'googleplay-package-jobs-pr-123') }[$a.Name]
+        $expectedQueue = @{ 'pwabuilder' = @('AppSettings__AnalysisJobQueueName', 'analysis-jobs-staging'); 'pwabuilder-cloudapk' = @('PACKAGE_JOB_QUEUE_NAME', 'googleplay-package-jobs-nonprod') }[$a.Name]
         if ($expectedQueue) {
             Assert-True ($settings[0].Body.properties.($expectedQueue[0]) -ceq $expectedQueue[1]) "$($case.Name): PR slot must use $($expectedQueue[1])"
         }

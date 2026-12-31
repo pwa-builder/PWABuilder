@@ -40,11 +40,11 @@ $AppCatalog = @{
     }
     'pwabuilder-cloudapk' = @{
         SourceSlot = 'staging'; Windows = $false; AcrRepository = 'pwabuilder/cloudapk-prod'; ReadyPath = '/ping'
-        QueueSetting = 'PACKAGE_JOB_QUEUE_NAME'; QueuePrefix = 'googleplay-package-jobs'
+        QueueSetting = 'PACKAGE_JOB_QUEUE_NAME'; QueueName = 'googleplay-package-jobs-nonprod'
     }
     'pwabuilder-windows-docker' = @{
         SourceSlot = 'staging'; Windows = $true; AcrRepository = 'pwa-windows'; ReadyPath = '/'
-        QueueSetting = $null; QueuePrefix = $null
+        QueueSetting = $null; QueueName = $null
     }
 }
 
@@ -358,10 +358,8 @@ function Invoke-Deploy {
     $runtimeIdentity = $settings.properties.PSObject.Properties['AppSettings__AzureManagedIdentityApplicationId']
     if ($runtimeIdentity -and [string]::IsNullOrWhiteSpace($runtimeIdentity.Value)) { $runtimeIdentity.Value = $clientId }
     if ($config.QueueSetting) {
-        # Web analyses intentionally share staging's pre-provisioned queue and runtime access.
-        # Android packaging retains a per-PR queue to isolate package processing.
-        $queueName = if ($config.QueueName) { $config.QueueName } else { "$($config.QueuePrefix)-$slot" }
-        $settings.properties | Add-Member -NotePropertyName $config.QueueSetting -NotePropertyValue $queueName -Force
+        # PR slots intentionally share staging's pre-provisioned queues and runtime access.
+        $settings.properties | Add-Member -NotePropertyName $config.QueueSetting -NotePropertyValue $config.QueueName -Force
     }
 
     if (-not $exists) {

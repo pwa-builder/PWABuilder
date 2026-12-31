@@ -15,12 +15,12 @@ function az {
         return
     }
     switch -Wildcard ($command) {
-        'webapp list *' { '[{"name":"test-app","resourceGroup":"test-group"}]' }
+        'webapp list *' { @(@{name = $global:prSlotTest.AppName; resourceGroup = 'test-group'}) | ConvertTo-Json -AsArray -Compress }
         'webapp deployment slot list *' { ConvertTo-Json -InputObject @($global:prSlotTest.Slots) -Compress }
         'webapp config show *' { $global:prSlotTest.Config | ConvertTo-Json -Compress -Depth 10 }
         'webapp identity show *' { $global:prSlotTest.Identity | ConvertTo-Json -Compress -Depth 10 }
         'webapp show *--slot staging *' {
-            @{ id = '/subscriptions/test/resourceGroups/test-group/providers/Microsoft.Web/sites/test-app/slots/staging'; virtualNetworkSubnetId = $global:prSlotTest.Subnet } |
+            @{ id = "/subscriptions/test/resourceGroups/test-group/providers/Microsoft.Web/sites/$($global:prSlotTest.AppName)/slots/staging"; virtualNetworkSubnetId = $global:prSlotTest.Subnet } |
                 ConvertTo-Json -Compress
             break
         }
@@ -67,6 +67,8 @@ $cases = @(
     @{ Name = 'Copies user-assigned identities'; Operation = 'Deploy'; Identity = @{ type = 'UserAssigned'; userAssignedIdentities = @{ '/subscriptions/test/identities/pull' = @{ clientId = 'client' } } }; Expect = 'identity' }
     @{ Name = 'Copies sticky settings and typed connection strings'; Operation = 'Deploy'; Settings = @{ StickySetting = 'test-value'; QuotedSetting = 'spaces "quotes" & symbols' }; ConnectionStrings = @{ StagingDatabase = @{ value = 'test-connection'; type = 'SQLAzure' } }; Expect = 'settings' }
     @{ Name = 'Copies sticky settings again when updating a slot'; Operation = 'Deploy'; Slots = @(@{ name = 'test-app/pr-123' }); Settings = @{ StickySetting = 'updated-value' }; Expect = 'settings' }
+    @{ Name = 'Google Play PR slot uses the nonproduction queue'; Operation = 'Deploy'; AppName = 'pwabuilder-cloudapk'; Settings = @{ PACKAGE_JOB_QUEUE_NAME = 'googleplay-package-jobs-prod' }; Expect = 'google-play-queue' }
+    @{ Name = 'Google Play redeploy replaces an isolated queue override'; Operation = 'Deploy'; AppName = 'pwabuilder-cloudapk'; Slots = @(@{ name = 'pwabuilder-cloudapk/pr-123' }); Settings = @{ PACKAGE_JOB_QUEUE_NAME = 'googleplay-package-jobs-pr-123' }; Expect = 'google-play-queue' }
     @{ Name = 'Uses existing user identity when source also has system identity'; Operation = 'Deploy'; Identity = @{ type = 'SystemAssigned, UserAssigned'; userAssignedIdentities = @{ '/subscriptions/test/identities/pull' = @{ clientId = 'client' } } }; Config = @{ acrUseManagedIdentityCreds = $true }; Expect = 'combined-identity' }
     @{ Name = 'Selects reusable identity for a runtime setting that defaulted to system identity'; Operation = 'Deploy'; Identity = @{ type = 'SystemAssigned, UserAssigned'; userAssignedIdentities = @{ '/subscriptions/test/identities/pull' = @{ clientId = 'client' } } }; Settings = @{ AppSettings__AzureManagedIdentityApplicationId = '' }; Expect = 'runtime-identity' }
     @{ Name = 'Reuses configured ACR identity when multiple identities are attached'; Operation = 'Deploy'; Identity = @{ type = 'SystemAssigned, UserAssigned'; userAssignedIdentities = @{ '/subscriptions/test/identities/pull' = @{ clientId = 'client' }; '/subscriptions/test/identities/other' = @{ clientId = 'other-client' } } }; Config = @{ acrUseManagedIdentityCreds = $true; acrUserManagedIdentityID = 'client' }; Expect = 'combined-identity' }
@@ -89,6 +91,7 @@ $cases = @(
 foreach ($case in $cases) {
     $global:prSlotTest = [pscustomobject]@{
         Commands = [System.Collections.Generic.List[string]]::new()
+        AppName = $(if ($case.AppName) { $case.AppName } else { 'test-app' })
         ReadinessChecks = 0
         Slots = $(if ($case.ContainsKey('Slots')) { $case.Slots } else { @() })
         Config = $(if ($case.ContainsKey('Config')) { $case.Config } else { @{ autoSwapSlotName = '' } })
@@ -110,7 +113,7 @@ foreach ($case in $cases) {
     }
     $failed = $false
     try {
-        & $scriptPath -Operation $case.Operation -AppName test-app -SourceSlot staging `
+        & $scriptPath -Operation $case.Operation -AppName $global:prSlotTest.AppName -SourceSlot staging `
             -PullRequestNumber 123 -Repository owner/repo -ExpectedHeadSha expected `
             -ImageReference 'registry/image@sha256:abc'
     } catch {
@@ -145,6 +148,12 @@ foreach ($case in $cases) {
                 Assert-True ($connections[0].Body.properties.StagingDatabase.type -eq 'SQLAzure') 'Must preserve connection string type'
                 Assert-True ($connections[0].Body.properties.StagingDatabase.value -eq 'test-connection') 'Must preserve connection string value'
             }
+        }
+        'google-play-queue' {
+            $appSettings = @($global:prSlotTest.Bodies | Where-Object { $_.Command -like '*slots/pr-123/config/appsettings?*' })
+            Assert-True ($appSettings.Count -eq 1) 'Must write settings to PR slot'
+            Assert-True ($appSettings[0].Body.properties.PACKAGE_JOB_QUEUE_NAME -ceq 'googleplay-package-jobs-nonprod') 'Must use the nonproduction queue'
+            Assert-True (($creates.Count -eq 0) -eq ($case.Name -like '*redeploy*')) 'Must reuse existing slots without recreating them'
         }
         'combined-identity' {
             $identityConfig = @($global:prSlotTest.Commands | Where-Object { $_ -like 'webapp config set *acrUserManagedIdentityID*' })
