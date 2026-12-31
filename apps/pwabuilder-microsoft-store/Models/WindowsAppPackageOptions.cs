@@ -249,7 +249,8 @@ namespace PWABuilder.MicrosoftStore.Models
                 }
             }
 
-            // Trim any whitespace from the 3 required fields. See https://github.com/pwa-builder/PWABuilder/issues/1937#issuecomment-880862998
+            // Trim fields written to the Appx manifest. See https://github.com/pwa-builder/PWABuilder/issues/1937#issuecomment-880862998
+            this.Name = this.Name?.Trim();
             if (this.Publisher?.CommonName != null)
             {
                 this.Publisher.CommonName = this.Publisher.CommonName.Trim();
