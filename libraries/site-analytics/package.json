@@ -12,7 +12,7 @@
 
   },
   "devDependencies": {
-    "rimraf": "^6.1.4",
+    "rimraf": "^6.1.7",
     "typescript": "^7.0.2"
   }
 }
