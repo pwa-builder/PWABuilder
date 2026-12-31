@@ -10,6 +10,7 @@ trigger:
   paths:
     include:
       - apps/pwabuilder-microsoft-store/*
+      - .azure-pipelines/scripts/**
       - .azure-pipelines/microsoft-store.yml
 pr:
   autoCancel: true
@@ -19,7 +20,7 @@ pr:
   paths:
     include:
       - apps/pwabuilder-microsoft-store/*
-      - .azure-pipelines/scripts/*
+      - .azure-pipelines/scripts/**
       - .azure-pipelines/microsoft-store.yml
 
 parameters:
@@ -61,9 +62,35 @@ extends:
         image: windows-latest
         os: windows
     stages:
+      - stage: PrepareDeploymentChecks
+        displayName: Test and publish Windows packaging smoke check
+        dependsOn: []
+        condition: and(eq(variables['Build.Repository.Name'], 'pwa-builder/PWABuilder'), or(and(eq(variables['Build.SourceBranch'], 'refs/heads/main'), in(variables['Build.Reason'], 'Manual', 'IndividualCI', 'BatchedCI')), and(eq(variables['Build.Reason'], 'PullRequest'), eq(variables['System.PullRequest.IsFork'], 'False'))))
+        jobs:
+          - job: PackageSmokeCheck
+            templateContext:
+              outputs:
+                - output: pipelineArtifact
+                  targetPath: $(Build.ArtifactStagingDirectory)/windows-packaging-check
+                  artifactName: windows-packaging-check
+            steps:
+              - checkout: self
+                clean: true
+                persistCredentials: false
+                fetchDepth: 1
+                fetchTags: false
+              - pwsh: |
+                  $ErrorActionPreference = 'Stop'
+                  & .\.azure-pipelines\scripts\tests\test-windows-packaging.ps1
+                  $destination = Join-Path $env:BUILD_ARTIFACTSTAGINGDIRECTORY 'windows-packaging-check'
+                  New-Item -ItemType Directory -Path $destination -Force | Out-Null
+                  Copy-Item -LiteralPath .\.azure-pipelines\scripts\test-windows-packaging.ps1 -Destination $destination
+                displayName: Test and stage the packaging smoke script
+
       - stage: Build
         displayName: Build Microsoft Store packager image
-        condition: ${{ eq(parameters.imageTag, 'none') }}
+        dependsOn: PrepareDeploymentChecks
+        condition: and(succeeded(), ${{ eq(parameters.imageTag, 'none') }})
         lockBehavior: sequential
         jobs:
           - job: BuildImage
@@ -291,7 +318,7 @@ extends:
             ${{ if eq(parameters.imageTag, 'none') }}:
               dependsOn: Build
             ${{ else }}:
-              dependsOn: []
+              dependsOn: PrepareDeploymentChecks
             condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), in(variables['Build.Reason'], 'Manual', 'IndividualCI', 'BatchedCI'))
             lockBehavior: sequential
             variables:
@@ -305,10 +332,14 @@ extends:
                 templateContext:
                   type: releaseJob
                   isProduction: true
+                  inputs:
+                    - input: pipelineArtifact
+                      artifactName: windows-packaging-check
+                      targetPath: $(Pipeline.Workspace)/windows-packaging-check
                 steps:
                   - checkout: none
                   - task: AzureCLI@2
-                    displayName: Pin staging image tag, restart, and check readiness
+                    displayName: Pin staging image tag, restart, and verify packaging
                     inputs:
                       azureSubscription: ${{ variables.armServiceConnection }}
                       scriptType: pscore
@@ -377,6 +408,9 @@ extends:
                             $updateError = $null
                             $bodyPath = Join-Path $env:AGENT_TEMPDIRECTORY ("pwabuilder-staging-" + [guid]::NewGuid().ToString('N') + '.json')
                             try {
+                                if (-not (Wait-Preview 120 403)) {
+                                    throw 'Staging did not stop within two minutes; refusing to verify a potentially stale container.'
+                                }
                                 @{ properties = @{ windowsFxVersion = $windowsFxVersion } } |
                                     ConvertTo-Json -Compress | Set-Content -LiteralPath $bodyPath -Encoding utf8
                                 & az rest --method patch --url $configUrl --body "@$bodyPath" --output none --only-show-errors
@@ -394,7 +428,7 @@ extends:
                             if ($null -ne $updateError) { throw $updateError }
                         }
 
-                        function Wait-Preview([int] $timeoutSeconds) {
+                        function Wait-Preview([int] $timeoutSeconds, [int] $expectedStatusCode = 200) {
                             $url = "https://$hostName/"
                             $timer = [System.Diagnostics.Stopwatch]::StartNew()
                             while ($timer.Elapsed.TotalSeconds -lt $timeoutSeconds) {
@@ -409,8 +443,8 @@ extends:
                                     Write-Host 'Waiting for staging: HTTP request timed out.'
                                     $response = $null
                                 }
-                                if ($null -ne $response -and $response.StatusCode -eq 200) {
-                                    Write-Host "Staging returned HTTP 200: $url"
+                                if ($null -ne $response -and $response.StatusCode -eq $expectedStatusCode) {
+                                    Write-Host "Staging returned HTTP ${expectedStatusCode}: $url"
                                     return $true
                                 }
                                 if ($null -ne $response) { Write-Host "Waiting for staging: HTTP $($response.StatusCode)." }
@@ -453,13 +487,17 @@ extends:
                         $deployFailure = $null
                         try {
                             Set-PreviewImage $newWindowsFxVersion
-                            if (-not (Wait-Preview 1800)) { $deployFailure = 'Staging did not return HTTP 200 within 30 minutes.' }
+                            if (-not (Wait-Preview 1800)) {
+                                $deployFailure = 'Staging did not return HTTP 200 within 30 minutes.'
+                            } else {
+                                & "$env:PIPELINE_WORKSPACE\windows-packaging-check\test-windows-packaging.ps1" -Url "https://$hostName/"
+                            }
                         } catch {
                             $deployFailure = $_.Exception.Message
                         }
                         if ($null -eq $deployFailure) {
                             Write-Host "Configured image: $env:IMAGE_REFERENCE"
-                            Write-Host 'Next, verify the Microsoft Store packaging flow in the staging environment.'
+                            Write-Host 'Staging generated a valid Windows package with public manifest discovery and generated images.'
                             return
                         }
 
@@ -472,14 +510,17 @@ extends:
                         $rolledBack = $false
                         try {
                             Set-PreviewImage $previousWindowsFxVersion
-                            $rolledBack = Wait-Preview 1200
+                            if (Wait-Preview 1200) {
+                                & "$env:PIPELINE_WORKSPACE\windows-packaging-check\test-windows-packaging.ps1" -Url "https://$hostName/"
+                                $rolledBack = $true
+                            }
                         } catch {
                             Write-Host "Rollback error: $($_.Exception.Message)"
                         }
                         if ($rolledBack) {
                             throw "$deployFailure Rolled back: staging is serving the previous image again ($previousWindowsFxVersion)."
                         }
-                        throw "$deployFailure Rollback to the previous image did not return HTTP 200 either; staging needs manual attention (check that the slot is started)."
+                        throw "$deployFailure Rollback to the previous image did not pass readiness and packaging checks; staging needs manual attention, including checking container outbound connectivity."
                     env:
                       EXPECTED_SUBSCRIPTION_ID: $(expectedSubscriptionId)
                       IMAGE_REFERENCE: $(imageReference)
