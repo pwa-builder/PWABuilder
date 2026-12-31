@@ -153,6 +153,55 @@ test('createSigningKey preserves an existing keystore when overwrite is false', 
     });
 });
 
+test('createSigningKey rejects reserved credential prefixes before replacing a keystore', async () => {
+    await withTemporaryDirectory(async directory => {
+        const keyPath = path.join(directory, 'existing.keystore');
+        await writeFile(keyPath, 'existing contents');
+        const calls: ExecutorCall[] = [];
+        const keyTool = new SafeKeyTool(() => ({}), createRecordingExecutor(calls));
+
+        for (const field of ['alias', 'keypassword', 'password'] as const) {
+            for (const value of ['-J', '-J-Duser.language=en']) {
+                await assert.rejects(
+                    keyTool.createSigningKey({ ...createKeyOptions, path: keyPath, [field]: value }, true),
+                    error => {
+                        assert.ok(error instanceof Error);
+                        assert.match(error.message, /unsupported prefix/u);
+                        assert.equal(error.message.includes(value), false);
+                        return true;
+                    }
+                );
+                assert.equal(calls.length, 0);
+                assert.equal(await readFile(keyPath, 'utf8'), 'existing contents');
+            }
+        }
+    });
+});
+
+test('keyInfo rejects reserved credential prefixes without invoking keytool', async () => {
+    await withTemporaryDirectory(async directory => {
+        const keyPath = path.join(directory, 'existing.keystore');
+        await writeFile(keyPath, 'existing contents');
+        const calls: ExecutorCall[] = [];
+        const keyTool = new SafeKeyTool(() => ({}), createRecordingExecutor(calls));
+
+        for (const field of ['alias', 'keypassword', 'password'] as const) {
+            for (const value of ['-J', '-J-Duser.language=en']) {
+                await assert.rejects(
+                    keyTool.keyInfo({ ...baseKeyOptions, path: keyPath, [field]: value }),
+                    error => {
+                        assert.ok(error instanceof Error);
+                        assert.match(error.message, /unsupported prefix/u);
+                        assert.equal(error.message.includes(value), false);
+                        return true;
+                    }
+                );
+                assert.equal(calls.length, 0);
+            }
+        }
+    });
+});
+
 test('createSigningKey removes an existing keystore before executing when overwrite is true', async () => {
     await withTemporaryDirectory(async directory => {
         const keyPath = path.join(directory, 'existing.keystore');

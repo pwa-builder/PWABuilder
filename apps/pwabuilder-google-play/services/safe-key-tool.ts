@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
 import { redactSecretsFromError } from '../utils/redactSecrets.js';
+import { validateSigningCredentials } from '../utils/signing-options-validation.js';
 
 export interface KeyOptions {
     path: string;
@@ -60,6 +61,8 @@ export class SafeKeyTool {
     ) {}
 
     async createSigningKey(options: CreateKeyOptions, overwriteExisting: boolean): Promise<void> {
+        SafeKeyTool.validateCredentials(options);
+
         if (existsSync(options.path)) {
             if (!overwriteExisting) {
                 return;
@@ -110,6 +113,8 @@ export class SafeKeyTool {
     }
 
     private async list(options: KeyOptions): Promise<string> {
+        SafeKeyTool.validateCredentials(options);
+
         if (!existsSync(options.path)) {
             throw new Error('Keystore file does not exist.');
         }
@@ -141,6 +146,17 @@ export class SafeKeyTool {
                 options.keypassword,
                 options.password,
             ]);
+        }
+    }
+
+    private static validateCredentials(options: KeyOptions): void {
+        const validationErrors = validateSigningCredentials({
+            alias: options.alias,
+            keyPassword: options.keypassword,
+            storePassword: options.password,
+        });
+        if (validationErrors.length > 0) {
+            throw new Error(validationErrors.join(', '));
         }
     }
 

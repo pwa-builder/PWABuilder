@@ -122,6 +122,10 @@ if ($clientId) {
 # Give the PR slot its own analysis job queue. Otherwise it shares the staging queue with the source slot,
 # and the source slot (running different code) can process this PR's analysis jobs.
 $settings.properties | Add-Member -NotePropertyName AppSettings__AnalysisJobQueueName -NotePropertyValue "analysis-jobs-$slot" -Force
+if ($AppName -eq 'pwabuilder-cloudapk') {
+    # Google Play PR workers share staging's pre-provisioned nonproduction queue.
+    $settings.properties | Add-Member -NotePropertyName PACKAGE_JOB_QUEUE_NAME -NotePropertyValue 'googleplay-package-jobs-nonprod' -Force
+}
 if (-not $exists) {
     Invoke-Azure (@('webapp', 'deployment', 'slot', 'create') + $target +
         @('--configuration-source', $SourceSlot, '--container-image-name', $ImageReference)) | Out-Null

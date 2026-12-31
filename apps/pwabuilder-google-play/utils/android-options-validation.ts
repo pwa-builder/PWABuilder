@@ -2,7 +2,7 @@ import generatePassword from 'password-generator';
 import type { AndroidPackageOptions } from '../models/androidPackageOptions.js';
 import type { AppPackageRequest } from '../models/appPackageRequest.js';
 import type { SigningOptions } from '../models/signingOptions.js';
-import { validateNewKeySigningOptions } from './signing-options-validation.js';
+import { validateNewKeySigningOptions, validateSigningCredentials } from './signing-options-validation.js';
 import { normalizeAndroidHost } from './android-host.js';
 
 const malformedOptionsError =
@@ -248,6 +248,7 @@ function validateSigningOptions(
     }
 
     validateRequiredSigningStringField(signing, 'alias', validationErrors);
+    validationErrors.push(...validateSigningCredentials(signing));
 
     if (signingMode === 'new') {
         validationErrors.push(...validateNewKeySigningOptions(signing));

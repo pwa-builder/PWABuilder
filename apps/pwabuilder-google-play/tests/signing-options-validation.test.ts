@@ -591,6 +591,43 @@ for (const malformedFile of malformedFileValues) {
 }
 
 for (const field of ['alias', 'keyPassword', 'storePassword'] as const) {
+    for (const signingMode of ['new', 'mine'] as const) {
+        test(`request validation rejects reserved prefixes in ${field} for ${signingMode} signing`, () => {
+            for (const value of ['-J', '-J-Duser.language=en']) {
+                const signing = {
+                    ...validSigningOptions,
+                    file: 'data:application/octet-stream;base64,AA==',
+                    [field]: value,
+                };
+                const body = createValidRequestBody(signing);
+                body.signingMode = signingMode;
+
+                assertRequestValidationError(
+                    body,
+                    [`Signing option ${field} uses an unsupported prefix`],
+                    value
+                );
+            }
+        });
+
+        test(`request validation preserves non-reserved prefixes in ${field} for ${signingMode} signing`, () => {
+            for (const value of ['-j-release', 'release-J', ' -Jliteral']) {
+                const signing = {
+                    ...validSigningOptions,
+                    file: 'data:application/octet-stream;base64,AA==',
+                    [field]: value,
+                };
+                const body = createValidRequestBody(signing);
+                body.signingMode = signingMode;
+
+                const result = validateAndroidOptionsRequest(body);
+
+                assert.deepEqual(result.validationErrors, []);
+                assert.equal(result.options?.signing?.[field], value);
+            }
+        });
+    }
+
     for (const malformedValue of malformedCredentialValues) {
         test(`request validation rejects a non-string ${field} (${JSON.stringify(malformedValue)}) without throwing`, () => {
             const signing = { ...validSigningOptions };
