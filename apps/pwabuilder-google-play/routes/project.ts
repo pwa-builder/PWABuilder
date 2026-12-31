@@ -98,6 +98,16 @@ router.get("/getPackageJob", async (request, response) => await getPackageJob(re
  */
 router.get("/downloadPackageZip", async (request, response) => await downloadPackageZip(request, response));
 
+// Native browser downloads cannot attach an Authorization header. Accept it in a bounded POST body only here.
+router.post("/downloadPackageZip", express.urlencoded({ extended: false, limit: "1kb", parameterLimit: 1 }), async (request, response) => {
+    if (!request.is("application/x-www-form-urlencoded")) {
+        response.status(415).send("Native downloads require a URL-encoded form.");
+        return;
+    }
+    const authorization = typeof request.body?.authorization === "string" ? request.body.authorization : "";
+    await downloadPackageZip(request, response, authorization);
+});
+
 router.post("/packageJobDiagnostics", async (request, response) => {
     const job = await getOwnedPackageJob(request, response);
     if (!job) return;
@@ -174,8 +184,8 @@ async function generatePackageZip(request: express.Request, response: express.Re
     }
 }
 
-async function downloadPackageZip(request: express.Request, response: express.Response): Promise<void> {
-    const job = await getOwnedPackageJob(request, response);
+async function downloadPackageZip(request: express.Request, response: express.Response, authorization = request.headers.authorization): Promise<void> {
+    const job = await getOwnedPackageJob(request, response, authorization);
     if (!job) {
         return;
     }
@@ -271,14 +281,14 @@ async function getPackageJob(request: express.Request, response: express.Respons
     });
 }
 
-async function getOwnedPackageJob(request: express.Request, response: express.Response): Promise<StoredPackageJob | null> {
+async function getOwnedPackageJob(request: express.Request, response: express.Response, authorization = request.headers.authorization): Promise<StoredPackageJob | null> {
     const jobId = request.query.id;
     if (typeof jobId !== "string" || !jobId.startsWith("googleplaypackagejob:") || jobId.length > 512) {
         response.status(400).send('You must specify a jobId query parameter');
         return null;
     }
     const access = await redisService.getJson<PackageJobAccess>(`package-owner:${jobId}`);
-    if (!canAccessPackageJob(request.headers.authorization, access)) {
+    if (!canAccessPackageJob(authorization, access)) {
         response.status(403).send("Job access is missing or expired. Use the original browser profile and site, or create a new package.");
         return null;
     }

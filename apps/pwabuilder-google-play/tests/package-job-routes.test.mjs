@@ -157,6 +157,63 @@ test("enqueue, status and download separate owner credentials from public suppor
     }
 });
 
+test("native POST downloads require the same unexpired owner credential without URL credentials", async () => {
+    const server = createServer(app);
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    try {
+        const enqueue = await fetch(`${origin}/enqueuePackageJob`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(validOptions())
+        });
+        const receipt = await enqueue.json();
+        const stored = effects.stored.get(receipt.id);
+        const zipUrl = `${origin}/downloadPackageZip?id=${encodeURIComponent(receipt.id)}`;
+        const post = (authorization) => fetch(zipUrl, {
+            method: "POST",
+            body: new URLSearchParams(authorization === undefined ? {} : { authorization })
+        });
+        const downloadsBefore = effects.downloads;
+        for (const authorization of [undefined, "", `Bearer ${"z".repeat(43)}`, `Bearer ${receipt.supportReference}`]) {
+            assert.equal((await post(authorization)).status, 403);
+        }
+        assert.equal(effects.downloads, downloadsBefore);
+        const owner = `Bearer ${receipt.accessToken}`;
+        assert.equal((await fetch(zipUrl, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ authorization: owner })
+        })).status, 415);
+        assert.equal((await post(owner)).status, 400);
+        stored.status = "Failed";
+        assert.equal((await post(owner)).status, 400);
+        stored.status = "Completed";
+        stored.uploadedBlobFileName = "synthetic.zip";
+        stored.downloadAvailable = true;
+        const response = await post(owner);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get("content-type"), "application/zip");
+        assert.match(response.headers.get("content-disposition"), /^attachment;/);
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+        assert.equal(await response.text(), "test zip");
+        assert.equal(effects.downloads, downloadsBefore + 1);
+        assert.equal((await fetch(`${zipUrl}&authorization=${encodeURIComponent(owner)}`)).status, 403);
+        assert.equal((await fetch(`${origin}/getPackageJob?id=${encodeURIComponent(receipt.id)}`, {
+            method: "GET"
+        })).status, 403);
+        const diagnostics = await fetch(`${origin}/packageJobDiagnostics?id=${encodeURIComponent(receipt.id)}`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ authorization: owner })
+        });
+        assert.equal(diagnostics.status, 403);
+        effects.stored.get(`package-owner:${receipt.id}`).expiresAt = Date.now() - 1;
+        assert.equal((await post(owner)).status, 403);
+        assert.ok(!JSON.stringify([...effects.diagnosticLogs]).includes(receipt.accessToken));
+    } finally {
+        await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+});
+
 test("worker completion and terminal failure never persist signing inputs", async () => {
     const processor = new PackageJobProcessor();
     for (const terminal of ["Completed", "Failed"]) {

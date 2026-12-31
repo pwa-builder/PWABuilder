@@ -12,7 +12,7 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   // Offline browser suites use their own local-only configurations.
-  testIgnore: ['**/support-admin.spec.ts', '**/support-admin.test.mjs', '**/packaging-configuration.spec.ts', '**/packaging-configuration.test.mjs', '**/report-card-errors.spec.ts'],
+  testIgnore: ['**/support-admin.spec.ts', '**/support-admin.test.mjs', '**/packaging-configuration.spec.ts', '**/google-play-package-delivery.spec.ts', '**/packaging-configuration.test.mjs', '**/report-card-errors.spec.ts'],
   /* Maximum time one test can run for. */
   timeout: (process.env.CI ? 30 : 50) * 1000,
   expect: {
