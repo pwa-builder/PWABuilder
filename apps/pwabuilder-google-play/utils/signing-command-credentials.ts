@@ -1,6 +1,7 @@
 import { escapeDoubleQuotedShellString } from '@bubblewrap/core/dist/lib/util.js';
 import type { SigningOptions } from '../models/signingOptions.js';
 import { redactSecretsFromError } from './redactSecrets.js';
+import { validateSigningCredentials } from './signing-options-validation.js';
 
 export interface SigningCommandCredentials {
     alias: string;
@@ -12,6 +13,11 @@ export interface SigningCommandCredentials {
 export function createSigningCommandCredentials(
     options: Pick<SigningOptions, 'alias' | 'keyPassword' | 'storePassword'>
 ): SigningCommandCredentials {
+    const validationErrors = validateSigningCredentials(options);
+    if (validationErrors.length > 0) {
+        throw new Error(validationErrors.join(', '));
+    }
+
     const alias = `"${escapeDoubleQuotedShellString(options.alias)}"`;
     const keyPassword = `"${escapeDoubleQuotedShellString(options.keyPassword)}"`;
     const storePassword = `"${escapeDoubleQuotedShellString(options.storePassword)}"`;

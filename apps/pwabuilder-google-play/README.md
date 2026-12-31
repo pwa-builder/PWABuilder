@@ -4,6 +4,10 @@ This is PWABuilder's Google Play platform that generates a Google Play-ready app
 
 We utilize [Google's Bubblewrap](https://github.com/googlechromelabs/bubblewrap) to generate and sign an Android app package.
 
+Signing aliases, key passwords, and store passwords must not start with the
+reserved `-J` prefix. This restriction applies to both new and uploaded signing
+keys; other credential characters are preserved without trimming or rewriting.
+
 Manifest and packaging colors (including OKLCH, Lab, and `color()` syntax) are
 converted with Color.js to sRGB before reaching Bubblewrap's legacy color parser.
 Colors outside sRGB are gamut-mapped; alpha is retained and omitted optional

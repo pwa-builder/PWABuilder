@@ -14,6 +14,22 @@ test('all public packaging endpoints reject injection before queueing or buildin
                 { host: "example.com', injected: (1 + 1), ignored: '" },
                 { splashScreenFadeOutDuration: '(1 + 1)' },
                 { minSdkVersion: '(1 + 1)' },
+                ...['new', 'mine'].flatMap(signingMode =>
+                    ['alias', 'keyPassword', 'storePassword'].map(field => ({
+                        signingMode,
+                        signing: {
+                            file: 'data:application/octet-stream;base64,AA==',
+                            alias: 'release-key',
+                            keyPassword: 'key-password',
+                            storePassword: 'store-password',
+                            fullName: 'Example',
+                            organization: 'Example',
+                            organizationalUnit: 'Engineering',
+                            countryCode: 'US',
+                            [field]: '-J-Duser.language=en',
+                        },
+                    }))
+                ),
             ]) {
                 const response = await fetch(origin + route, {
                     method: 'POST',

@@ -16,6 +16,36 @@ test('createSigningCommandCredentials preserves Bubblewrap quoted escaping', () 
     assert.equal(credentials.storePassword, '"shared' + '\\$' + '\\`' + '\\\\secret-suffix"');
 });
 
+test('createSigningCommandCredentials rejects reserved prefixes without reflecting credentials', () => {
+    for (const field of ['alias', 'keyPassword', 'storePassword']) {
+        for (const value of ['-J', '-J-Duser.language=en']) {
+            assert.throws(
+                () => createSigningCommandCredentials({ ...signingOptions, [field]: value }),
+                error => {
+                    assert.ok(error instanceof Error);
+                    assert.match(error.message, /unsupported prefix/u);
+                    assert.equal(error.message.includes(value), false);
+                    return true;
+                }
+            );
+        }
+    }
+});
+
+test('createSigningCommandCredentials preserves non-reserved prefixes', () => {
+    for (const value of ['-j-release', 'release-J', ' -Jliteral']) {
+        const credentials = createSigningCommandCredentials({
+            alias: value,
+            keyPassword: value,
+            storePassword: value,
+        });
+
+        assert.equal(credentials.alias, `"${value}"`);
+        assert.equal(credentials.keyPassword, `"${value}"`);
+        assert.equal(credentials.storePassword, `"${value}"`);
+    }
+});
+
 test('createSigningCommandCredentials redacts raw and transformed credential forms', () => {
     const credentials = createSigningCommandCredentials(signingOptions);
     const protectedValues = [

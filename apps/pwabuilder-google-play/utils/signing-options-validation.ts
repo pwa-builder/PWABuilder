@@ -1,3 +1,5 @@
+import type { SigningOptions } from '../models/signingOptions.js';
+
 const maxSubjectLength = 128;
 const invalidDNameValuePattern = /[,=+<>#;"\\\p{Cc}\p{Cf}\u2028\u2029]/u;
 const subjectFields = [
@@ -5,6 +7,27 @@ const subjectFields = [
     'organization',
     'organizationalUnit',
 ] as const;
+
+/**
+ * Validates signing credentials before passing them to Java tools.
+ */
+export function validateSigningCredentials(
+    signing: Pick<SigningOptions, 'alias' | 'keyPassword' | 'storePassword'>
+): string[] {
+    const validationErrors: string[] = [];
+
+    for (const field of ['alias', 'keyPassword', 'storePassword'] as const) {
+        const value: unknown = signing[field];
+        // JDK launchers interpret this prefix as JVM options even without a shell.
+        if (typeof value === 'string' && value.startsWith('-J')) {
+            validationErrors.push(
+                `Signing option ${field} uses an unsupported prefix`
+            );
+        }
+    }
+
+    return validationErrors;
+}
 
 /**
  * Validates user-provided certificate subject fields for a new signing key.
